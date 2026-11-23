@@ -86,6 +86,18 @@ def find_zip(here: str) -> str | None:
     return None
 
 
+def _swap_guard(sid: str, skey: str) -> tuple[str, str]:
+    """腾讯云 SecretId 一定以 AKID 开头；32 位随机串是 SecretKey。填反了自动换回来。"""
+    if sid.upper().startswith("AKID"):
+        return sid, skey
+    if skey.upper().startswith("AKID"):
+        print("  [!] 检测到两行填反了（AKID 那串是 SecretId），已自动互换")
+        return skey, sid
+    if len(sid) == 32 and len(skey) != 32:
+        print("  [!] SecretId 不像 SecretId（腾讯云以 AKID 开头），32 位随机串通常是 SecretKey")
+    return sid, skey
+
+
 def load_credentials() -> tuple[str, str, str]:
     sid = os.environ.get("TENCENTCLOUD_SECRET_ID", "").strip()
     skey = os.environ.get("TENCENTCLOUD_SECRET_KEY", "").strip()
@@ -104,17 +116,30 @@ def load_credentials() -> tuple[str, str, str]:
                 skey = skey or env.get("TENCENTCLOUD_SECRET_KEY", "")
                 if sid and skey:
                     print(f"[凭据] 已从 {cand} 读取（内容不打印）")
+                    sid, skey = _swap_guard(sid, skey)
                     return sid, skey, cand
 
     if not (sid and skey):
         import getpass
-        print("[凭据] 未找到环境变量或 scf_deploy.env，请在此终端输入（输入内容不回显、不上传）")
-        sid = input("  SecretId : ").strip()
-        skey = getpass.getpass("  SecretKey: ").strip()
+        print("[凭据] 还没找到密钥，请粘贴（腾讯云控制台 → 访问管理 → API 密钥管理）")
+        print("       SecretId 是 AKID 开头那一串，SecretKey 是 32 位随机串，别填反")
+        sid = input("  SecretId  (AKID...) : ").strip()
+        skey = getpass.getpass("  SecretKey (不显示)   : ").strip()
         if not (sid and skey):
-            sys.exit("没有凭据，无法继续。")
+            sys.exit("没拿到完整的两个值，无法继续。")
+        if not sid.upper().startswith("AKID"):
+            if skey.upper().startswith("AKID"):
+                print("  [!] 两行填反了，已自动互换")
+                sid, skey = skey, sid
+            else:
+                print("  [!] 这串不是 SecretId 格式（应以 AKID 开头，约 36 位）。")
+                print("      如果你粘的是 32 位随机串，那是 SecretKey，请重新运行并调换两行。")
+                ans = input("  仍然继续尝试？(y/N): ").strip().lower()
+                if ans not in ("y", "yes", "是"):
+                    sys.exit("已中止，请重新运行。")
 
-    return sid, skey, "<环境变量/交互输入>"
+    return sid, skey, "<交互输入>"
+
 
 
 # ---------------------------------------------------------------- TC3 签名
@@ -122,7 +147,8 @@ def _hmac(key: bytes, msg: str) -> bytes:
     return hmac.new(key, msg.encode("utf-8"), hashlib.sha256).digest()
 
 
-def call(action: str, params: dict, sid: str, skey: str, region: str) -> dict:
+def call(action: str, params: dict, sid: str, skey: str, region: str,
+         timeout: int = 60) -> dict:
     payload = json.dumps(params, ensure_ascii=False, separators=(",", ":"))
     ts = int(time.time())
     date = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
@@ -160,7 +186,7 @@ def call(action: str, params: dict, sid: str, skey: str, region: str) -> dict:
         "X-TC-Region": region,
     }
 
-    r = requests.post(ENDPOINT, headers=headers, data=payload.encode("utf-8"), timeout=60)
+    r = requests.post(ENDPOINT, headers=headers, data=payload.encode("utf-8"), timeout=timeout)
     try:
         body = r.json()
     except ValueError:
@@ -223,6 +249,17 @@ def list_triggers(fn: dict, sid: str, skey: str) -> list[dict]:
     return resp.get("Triggers", []) or []
 
 
+def cron_of(trigger: dict) -> str:
+    """TriggerDesc 两种形态：纯字符串 `0 5 10 * * * *`，或 JSON `{"cron":"0 5 10 * * * *"}`。"""
+    desc = (trigger.get("TriggerDesc") or "").strip()
+    if desc.startswith("{"):
+        try:
+            desc = (json.loads(desc).get("cron") or "").strip()
+        except ValueError:
+            pass
+    return desc
+
+
 def fix_triggers(fn: dict, sid: str, skey: str) -> None:
     triggers = list_triggers(fn, sid, skey)
     if not triggers:
@@ -231,20 +268,26 @@ def fix_triggers(fn: dict, sid: str, skey: str) -> None:
         return
 
     for t in triggers:
-        cron = (t.get("TriggerDesc") or "").strip()
-        legacy = 5 if len(cron.split()) == 5 else 7
-        print(f"[触发器] {t.get('TriggerName')}  Type={t.get('Type')}  Cron=`{cron}` "
-              f"({legacy} 段)  Enable={t.get('Enable')}")
+        cron = cron_of(t)
+        seg = len(cron.split())
+        state = "开启" if str(t.get("Enable")).strip() == "1" else "关闭"
+        good = cron == TARGET_CRON and str(t.get("Enable")).strip() == "1"
+        print(f"[触发器] {t.get('TriggerName'):<18} Type={t.get('Type')} `{cron}` "
+              f"({seg} 段) {state} -> {'OK' if good else '需处理'}")
 
-    need = [t for t in triggers
-            if t.get("Type") == "timer" and (t.get("TriggerDesc") or "").strip() != TARGET_CRON]
-    if not need:
-        print(f"[触发器] 已是 {TARGET_CRON}，无需改动")
+    # 已有一个正确的、开着的定时器，就不再动任何触发器
+    if any(cron_of(t) == TARGET_CRON and str(t.get("Enable")).strip() == "1"
+           and t.get("Type") == "timer" for t in triggers):
+        extra = [t for t in triggers if t.get("Type") == "timer" and cron_of(t) != TARGET_CRON]
+        if extra:
+            print("[触发器] 另有 " + "、".join(t.get("TriggerName", "?") for t in extra)
+                  + " 是旧时间（若为「关闭」状态则无影响，保留不删）")
+        print(f"[触发器] {TARGET_CRON} 已生效，无需改动")
         return
 
-    for t in need:
-        old = (t.get("TriggerDesc") or "").strip()
-        print(f"[触发器] 删除旧定时器 {t.get('TriggerName')}（原 Cron `{old}`）")
+    for t in [t for t in triggers if t.get("Type") == "timer"]:
+        old = cron_of(t)
+        print(f"[触发器] 重建 {t.get('TriggerName')}（原 `{old}`）")
         call("DeleteTrigger", {
             "FunctionName": fn["name"],
             "Namespace": fn["namespace"],
@@ -281,20 +324,40 @@ def update_code(fn: dict, zip_path: str, sid: str, skey: str) -> None:
         "FunctionName": fn["name"],
         "Namespace": fn["namespace"],
         "Code": {"ZipFile": b64},
-        "Publish": False,
+        "Publish": "FALSE",       # 该接口要求字符串 "TRUE"/"FALSE"，传布尔会 InvalidParameter
     }, sid, skey, fn["region"])
     print(f"[代码] 完成，ModTime={resp.get('ModTime', '?')}")
+
+
+# ---------------------------------------------------------------- 环境变量
+def update_env(fn: dict, new_vars: dict, sid: str, skey: str) -> None:
+    """只改传入的键，其余环境变量原样保留（GH_REPO / GH_BRANCH / TZ 不能丢）。"""
+    g = call("GetFunction", {"FunctionName": fn["name"], "Namespace": fn["namespace"]},
+             sid, skey, fn["region"])
+    cur = (g.get("Environment") or {}).get("Variables") or []
+    merged = {v.get("Key"): v.get("Value") for v in cur}
+    print(f"[环境变量] 现有键：{', '.join(merged) or '（空）'}")
+    for k, v in new_vars.items():
+        masked = (v[:10] + "…" + v[-4:]) if len(v) > 16 else "***"
+        print(f"[环境变量] 设置 {k} = {masked}")
+        merged[k] = v
+    call("UpdateFunctionConfiguration", {
+        "FunctionName": fn["name"],
+        "Namespace": fn["namespace"],
+        "Environment": {"Variables": [{"Key": k, "Value": str(v)} for k, v in merged.items()]},
+    }, sid, skey, fn["region"], timeout=120)
+    print("[环境变量] 已保存，其余键保持不变")
 
 
 # ---------------------------------------------------------------- 触发验证
 def invoke(fn: dict, sid: str, skey: str) -> None:
     print("[验证] 立刻同步触发一次（最长等 5 分钟）…")
+    # 不带 InvocationType（该接口已废弃此参数，传了会 UnknownParameter）；
+    # 函数上限 900 秒且要真抓数据，读超时必须给足
     resp = call("InvokeFunction", {
         "FunctionName": fn["name"],
         "Namespace": fn["namespace"],
-        "InvocationType": "RequestResponse",
-        "LogType": "Tail",
-    }, sid, skey, fn["region"])
+    }, sid, skey, fn["region"], timeout=780)
 
     result = resp.get("Result", {}) or {}
     if result.get("ErrMsg"):
@@ -327,6 +390,8 @@ def main() -> int:
     ap.add_argument("--function")
     ap.add_argument("--zip")
     ap.add_argument("--skip-trigger", action="store_true", help="只传代码，不动触发器")
+    ap.add_argument("--gh-token-file", help="从文件读新的 GitHub Token 写进 GH_TOKEN")
+    ap.add_argument("--skip-code", action="store_true", help="不传代码，只改环境变量/触发器")
     args = ap.parse_args()
 
     here = os.path.dirname(os.path.abspath(__file__))
@@ -350,20 +415,29 @@ def main() -> int:
     if not triggers:
         print("[触发器] 当前没有任何触发器 —— 每天 10:05 不会有人跑！")
     for t in triggers:
-        cron = (t.get("TriggerDesc") or "").strip()
-        flag = "OK" if cron == TARGET_CRON else "需修正"
-        print(f"[触发器] {t.get('TriggerName')}  `{cron}`  {len(cron.split())} 段  "
-              f"Enable={t.get('Enable')}  -> {flag}")
+        cron = cron_of(t)
+        state = "开启" if str(t.get("Enable")).strip() == "1" else "关闭"
+        flag = "OK" if (cron == TARGET_CRON and str(t.get("Enable")).strip() == "1") else "需处理"
+        print(f"[触发器] {t.get('TriggerName'):<18} `{cron}`  {len(cron.split())} 段  "
+              f"{state}  -> {flag}")
 
     if not args.apply:
         print("\n巡检完毕。要真正动手加 --apply（传代码）+ 可选 --invoke（跑一次验证）。")
         return 0
 
-    if not os.path.isfile(zip_path):
+    if not args.skip_code and not os.path.isfile(zip_path):
         print(f"[代码] 找不到 {zip_path}，先跑 build_scf_zip.py --fast")
         return 2
 
-    update_code(fn, zip_path, sid, skey)
+    if args.gh_token_file:
+        tok = open(args.gh_token_file, encoding="utf-8-sig").read().strip()
+        if not tok:
+            print("[环境变量] 令牌文件是空的，放弃")
+            return 2
+        update_env(fn, {"GH_TOKEN": tok}, sid, skey)
+
+    if not args.skip_code:
+        update_code(fn, zip_path, sid, skey)
     if not args.skip_trigger:
         fix_triggers(fn, sid, skey)
     if args.invoke:
@@ -378,7 +452,15 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except RuntimeError as e:
-        print(f"\n[失败] {e}")
+        msg = str(e)
+        print(f"\n[失败] {msg}")
+        if "SecretIdNotFound" in msg:
+            print("提示：SecretId 应以 AKID 开头。控制台「API 密钥管理」表格里第一列才是 SecretId，")
+            print("      第二列那种 32 位随机串是 SecretKey —— 两行别填反。")
+        elif "UnauthorizedOperation" in msg:
+            print("提示：这份密钥没有云函数权限。主账号密钥自带全部权限；子账号需 QcloudSCFFullAccess。")
+        elif "SignatureFailure" in msg or "AuthFailure.Signature" in msg:
+            print("提示：SecretId 对但 SecretKey 错（或密钥已被禁用/删除），重新复制一次。")
         sys.exit(1)
     except requests.RequestException as e:
         print(f"\n[失败] 网络异常：{e}")

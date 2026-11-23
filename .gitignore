@@ -10,3 +10,7 @@ _online.json
 _sim/
 scf_pack/
 dist_scf/
+scf_deploy.env
+*gh_token*
+SecretKey.csv
+_c.json

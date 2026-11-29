@@ -27,6 +27,7 @@
     --flat:#8b9bb4;
     --ref:#f0b429;     /* 推算 / 参考 */
     --real:#34d399;
+    --focus:rgba(52,211,153,.55);
   }
   [v-cloak]{display:none;}
   html{-webkit-text-size-adjust:100%;}
@@ -35,6 +36,13 @@
     font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
     -webkit-tap-highlight-color:transparent;
   }
+  button{cursor:pointer;}
+  button:focus-visible,input:focus-visible{
+    outline:2px solid var(--focus);
+    outline-offset:1px;
+  }
+  .num{font-variant-numeric:tabular-nums;}
+
   /* 自定义 .chip 的 display 会盖掉 tailwind 的 hidden，这里给个专用开关 */
   .only-md{display:none !important;}
   @media (min-width:768px){ .only-md{display:inline-flex !important;} }
@@ -51,7 +59,8 @@
   .chip-ref{background:rgba(240,180,41,.13);color:#f0b429;border-color:rgba(240,180,41,.32);}
   .chip-partial{background:rgba(148,163,184,.14);color:#a8b6cc;border-color:rgba(148,163,184,.32);}
   .chip-flat{background:rgba(148,163,184,.14);color:#a8b6cc;border-color:rgba(148,163,184,.28);}
-  .chip-cmp{background:rgba(240,180,41,.18);color:#f0b429;}
+  .chip-mock{background:rgba(240,180,41,.15);color:#f0b429;border-color:rgba(240,180,41,.35);}
+  .chip-cmp{background:rgba(240,180,41,.18);color:#f0b429;border-color:rgba(240,180,41,.35);}
 
   .src-fgj{color:#34d399;border-color:rgba(52,211,153,.32);background:rgba(52,211,153,.1);}
   .src-agri{color:#60a5fa;border-color:rgba(96,165,250,.32);background:rgba(96,165,250,.1);}
@@ -61,19 +70,32 @@
   .src-xfd{color:#22d3ee;border-color:rgba(34,211,238,.32);background:rgba(34,211,238,.1);}
   .src-mock{color:#f0b429;border-color:rgba(240,180,41,.32);background:rgba(240,180,41,.1);}
 
-  /* 涨跌角标：红涨绿跌，推算用琥珀，无前值用灰 */
-  .delta{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:6px;font-size:11px;font-weight:700;letter-spacing:.2px;}
+  /* 涨跌角标：红涨绿跌，推算用琥珀，无前值用灰；格式统一 +5.24% / -5.24% */
+  .delta{
+    display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:6px;
+    font-size:11px;font-weight:700;letter-spacing:.2px;font-variant-numeric:tabular-nums;
+  }
   .d-up{background:rgba(248,113,113,.14);color:var(--up);}
   .d-down{background:rgba(52,211,153,.14);color:var(--down);}
   .d-flat{background:rgba(148,163,184,.14);color:var(--flat);}
   .d-ref{background:rgba(240,180,41,.14);color:var(--ref);}
   .d-unknown{background:rgba(148,163,184,.1);color:#7b8ca6;border:1px dashed rgba(148,163,184,.35);}
 
+  /* ---------- 顶部行情速览 ---------- */
+  .pulse-btn{
+    display:inline-flex;align-items:center;gap:6px;height:27px;padding:0 10px;border-radius:999px;
+    font-size:11px;font-weight:500;color:#a8b6cc;background:#111c31;border:1px solid #1e2b47;
+    transition:border-color .15s ease,background .15s ease;font-variant-numeric:tabular-nums;
+  }
+  .pulse-btn:hover{border-color:#2c3d60;background:#16233c;}
+  .pulse-sep{color:#33425e;}
+  .date-meta{font-size:10.5px;color:#5f7192;white-space:nowrap;font-variant-numeric:tabular-nums;}
+
   /* ---------- 卡片 ---------- */
   .card{
     position:relative;background:var(--surface);border:1px solid var(--line);
     border-radius:14px;padding:11px 12px 11px 14px;overflow:hidden;
-    transition:transform .12s ease,border-color .2s ease,background .2s ease;
+    transition:transform .14s ease,border-color .18s ease,background .18s ease,box-shadow .18s ease;
   }
   .card::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--strip,transparent);}
   .card-real{--strip:linear-gradient(180deg,#34d399,#0d9488);}
@@ -82,11 +104,21 @@
   .card-partial{--strip:linear-gradient(180deg,#94a3b8,#475569);
     background:linear-gradient(180deg,rgba(148,163,184,.055),rgba(148,163,184,0) 46%),var(--surface);}
   .card-mock{--strip:linear-gradient(180deg,#f0b429,#a16207);}
-  .card-cmp{border-color:rgba(240,180,41,.6);box-shadow:0 0 0 1px rgba(240,180,41,.35);}
+  .card-cmp{border-color:rgba(240,180,41,.65);box-shadow:0 0 0 1px rgba(240,180,41,.35);}
   .card-press:active{transform:scale(.988);}
   @media (hover:hover){
-    .card:hover{border-color:#2c3d60;background:var(--surface-2);}
+    .card:hover{border-color:#2c3d60;background:var(--surface-2);transform:translateY(-1px);box-shadow:0 8px 20px rgba(3,7,15,.28);}
+    .card-cmp:hover{border-color:rgba(240,180,41,.8);}
   }
+  .card-actions{display:flex;align-items:center;gap:2px;flex-shrink:0;margin:-3px -4px 0 0;}
+  .icon-btn{
+    width:26px;height:26px;display:inline-flex;align-items:center;justify-content:center;
+    border-radius:8px;font-size:13px;line-height:1;color:#475569;background:transparent;
+    transition:background .15s ease,color .15s ease;
+  }
+  .icon-btn:hover{background:rgba(148,163,184,.12);color:#cbd5e1;}
+  .icon-btn.fav-on{color:#f0b429;}
+  .icon-btn.cmp-on{color:#f0b429;background:rgba(240,180,41,.14);}
 
   /* 位置条 */
   .pbar{position:relative;height:5px;border-radius:999px;background:#1a2540;margin-top:6px;}
@@ -103,33 +135,58 @@
     flex:0 0 auto;height:26px;padding:0 11px;border-radius:999px;font-size:11.5px;font-weight:500;
     color:#93a4bf;background:#111c31;border:1px solid #1e2b47;transition:all .15s ease;white-space:nowrap;
   }
+  .pill:hover{border-color:#2c3d60;color:#cbd5e1;}
   .pill-on{color:#04140d;background:#34d399;border-color:#34d399;font-weight:700;}
+  .pill-on:hover{color:#04140d;background:#34d399;border-color:#34d399;}
+  .pill-fav{color:#f0b429;border-color:rgba(240,180,41,.32);background:rgba(240,180,41,.08);}
+  .pill-fav-on{color:#1b1203;background:#f0b429;border-color:#f0b429;font-weight:700;}
+  .pill-fav-on:hover{color:#1b1203;background:#f0b429;border-color:#f0b429;}
+
   .seg{display:flex;background:#111c31;border:1px solid #1e2b47;border-radius:999px;padding:3px;}
   .seg button{flex:1;height:26px;border-radius:999px;font-size:12px;font-weight:600;color:#7b8ca6;transition:all .15s ease;}
   .seg .on-market{background:#34d399;color:#04140d;}
   .seg .on-super{background:#60a5fa;color:#041a2e;}
   .sortbtn{height:22px;padding:0 8px;border-radius:6px;font-size:11px;color:#7b8ca6;transition:all .15s;}
+  .sortbtn:hover{color:#cbd5e1;}
   .sortbtn-on{color:#e8eefb;background:#16233c;font-weight:600;}
+  .reset-link{
+    height:22px;padding:0 8px;margin-left:4px;border-radius:6px;font-size:11px;color:#f0b429;
+    background:rgba(240,180,41,.1);border:1px solid rgba(240,180,41,.25);transition:all .15s;
+  }
+  .reset-link:hover{background:rgba(240,180,41,.18);}
+
   .az{
     width:26px;height:26px;border-radius:7px;font-size:11px;font-weight:600;
     color:#8b9bb4;background:#111c31;border:1px solid #1e2b47;transition:all .15s ease;
   }
+  .az:hover{border-color:#2c3d60;color:#e8eefb;}
   .az-on{background:#34d399;color:#04140d;border-color:#34d399;}
-  .az-dim{opacity:.32;}
+  .az-on:hover{background:#34d399;color:#04140d;border-color:#34d399;}
   .btn-ghost{
     height:27px;padding:0 10px;border-radius:999px;font-size:11.5px;font-weight:500;
-    color:#a8b6cc;background:#111c31;border:1px solid #1e2b47;
+    color:#a8b6cc;background:#111c31;border:1px solid #1e2b47;transition:background .15s ease,border-color .15s ease;
   }
+  .btn-ghost:hover{background:#16233c;border-color:#2c3d60;}
   .btn-ghost:active{background:#16233c;}
+
+  .search-kbd{
+    position:absolute;right:10px;top:50%;transform:translateY(-50%);
+    font-size:10px;line-height:1;color:#55688a;background:#0d1526;
+    border:1px solid #1e2b47;border-radius:4px;padding:2px 5px;pointer-events:none;
+  }
+  @media (max-width:767px){ .search-kbd{display:none;} }
+
+  .rank-row{transition:background .12s ease;border-radius:8px;padding-left:6px;padding-right:6px;}
+  .rank-row:hover{background:rgba(22,35,60,.75);}
 
   /* ---------- 弹窗 ---------- */
   @keyframes sheetIn{from{transform:translateY(100%);}to{transform:translateY(0);}}
   @keyframes popIn{from{opacity:0;transform:translateY(10px) scale(.985);}to{opacity:1;transform:none;}}
-  .dialog{animation:sheetIn .3s cubic-bezier(.32,.72,0,1);}
+  .dialog{animation:sheetIn .28s cubic-bezier(.32,.72,0,1);}
   @media (min-width:768px){
-    .dialog{animation:popIn .2s ease-out;}
+    .dialog{animation:popIn .18s ease-out;}
   }
-  .fade-enter-active,.fade-leave-active{transition:opacity .2s ease;}
+  .fade-enter-active,.fade-leave-active{transition:opacity .18s ease;}
   .fade-enter-from,.fade-leave-to{opacity:0;}
 
   /* ---------- 骨架屏 ---------- */
@@ -160,7 +217,17 @@
         <span class="chip shrink-0" :class="dataSource === 'real' ? 'chip-real' : 'chip-mock'">
           {{ dataSource === 'real' ? sourceStats.length + ' 源官方' : '演示数据' }}
         </span>
-        <button @click="rankVisible = true" class="btn-ghost ml-auto shrink-0">📊 涨跌榜</button>
+        <span v-if="latestUpdated" class="date-meta only-md">截至 {{ latestUpdated }}</span>
+
+        <button type="button" @click="openRank" class="pulse-btn ml-auto shrink-0" aria-label="打开今日涨跌榜">
+          <span>📊 涨跌榜</span>
+          <span v-if="!loading && rankEligibleCount" class="only-md items-center gap-1.5">
+            <span class="pulse-sep">|</span>
+            <span class="text-[#f87171]">涨 {{ stats.up }}</span>
+            <span class="text-[#34d399]">跌 {{ stats.down }}</span>
+            <span class="text-[#93a4bf]">平 {{ stats.flat }}</span>
+          </span>
+        </button>
       </div>
 
       <!-- 数据加载失败就明说，不能让人以为价格就是这样 -->
@@ -174,20 +241,24 @@
 
       <!-- 模式 + 搜索 -->
       <div class="mt-2.5 flex flex-col md:flex-row md:items-center gap-2">
-        <div class="seg md:w-[236px]">
-          <button @click="mode = 'market'" :class="mode === 'market' ? 'on-market' : ''">📍 市场均价</button>
-          <button @click="mode = 'supermarket'" :class="mode === 'supermarket' ? 'on-super' : ''">🛒 商超比价</button>
+        <div class="seg md:w-[236px]" role="tablist" aria-label="报价模式">
+          <button type="button" role="tab" :aria-selected="mode === 'market'"
+            @click="setMode('market')" :class="mode === 'market' ? 'on-market' : ''">📍 市场均价</button>
+          <button type="button" role="tab" :aria-selected="mode === 'supermarket'"
+            @click="setMode('supermarket')" :class="mode === 'supermarket' ? 'on-super' : ''">🛒 商超比价</button>
         </div>
         <div class="relative md:flex-1 md:max-w-[420px]">
-          <input v-model.trim="searchQuery" type="search" enterkeyhint="search"
+          <input ref="searchInput" v-model.trim="searchQuery" type="search" enterkeyhint="search"
+            aria-label="搜索菜品"
             placeholder="搜菜品，支持拼音首字母（如 xhs = 西红柿）"
             class="w-full h-[34px] bg-[#111c31] border border-[#1e2b47] rounded-full pl-8 pr-8 text-[13px]
                    text-[#e8eefb] placeholder-[#55688a] outline-none focus:border-[#34d399]/60">
-          <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-[#55688a] text-[12px]">🔍</span>
-          <button v-if="searchQuery" @click="searchQuery = ''"
+          <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-[#55688a] text-[12px]" aria-hidden="true">🔍</span>
+          <button v-if="searchQuery" type="button" @click="searchQuery = ''" aria-label="清空搜索"
             class="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#55688a] text-[12px]">✕</button>
+          <span v-else class="search-kbd" aria-hidden="true">/</span>
         </div>
-        <div class="hidden lg:block ml-auto text-right text-[11px] text-[#55688a] leading-tight shrink-0">
+        <div class="hidden lg:block ml-auto text-right text-[11px] text-[#55688a] leading-tight shrink-0 num">
           <div>{{ tierCounts.real + tierCounts.partial }} 种实测 · {{ tierCounts.ref + tierCounts.mock }} 种指数推算</div>
           <div class="text-[10px] text-[#475569]">推算品种不给位置百分位</div>
         </div>
@@ -195,12 +266,12 @@
 
       <!-- 数据来源 -->
       <div v-if="dataSource === 'real'" class="mt-2 flex gap-1.5 overflow-x-auto no-scrollbar">
-        <button @click="activeSource = ''" class="pill" :class="activeSource === '' ? 'pill-on' : ''">
+        <button type="button" @click="activeSource = ''" class="pill num" :class="activeSource === '' ? 'pill-on' : ''">
           全部来源 · {{ modeTotal }}
         </button>
-        <button v-for="s in sourceStats" :key="s.label"
+        <button type="button" v-for="s in sourceStats" :key="s.label"
           @click="activeSource = activeSource === s.label ? '' : s.label"
-          class="pill" :class="activeSource === s.label ? 'pill-on' : ''">
+          class="pill num" :class="activeSource === s.label ? 'pill-on' : ''">
           {{ s.label }} · {{ s.count }}
         </button>
       </div>
@@ -209,9 +280,9 @@
       <div class="mt-2.5 flex items-start gap-2 pb-2.5">
         <span class="text-[10px] text-[#55688a] shrink-0 mt-[7px]">首字母</span>
         <div class="flex flex-wrap gap-1">
-          <button class="az" :class="activeLetter === '' ? 'az-on' : ''" @click="activeLetter = ''"
+          <button type="button" class="az" :class="activeLetter === '' ? 'az-on' : ''" @click="activeLetter = ''"
             style="width:auto;padding:0 7px">全部</button>
-          <button v-for="l in letters" :key="l.letter" class="az"
+          <button type="button" v-for="l in letters" :key="l.letter" class="az"
             :class="activeLetter === l.letter ? 'az-on' : ''"
             @click="activeLetter = activeLetter === l.letter ? '' : l.letter">{{ l.letter }}</button>
         </div>
@@ -222,14 +293,19 @@
   <!-- ================= 吸顶筛选 ================= -->
   <div class="sticky top-0 z-30 bg-[#0a1120]/95 backdrop-blur-md border-b border-[#16233c]">
     <div class="mx-auto w-full max-w-[1560px] px-3 md:px-6 pt-2 flex gap-1.5 overflow-x-auto no-scrollbar">
-      <button v-for="c in categories" :key="c" class="pill"
-        :class="activeCategory === c ? 'pill-on' : ''" @click="activeCategory = c">{{ c }}</button>
+      <button type="button" v-for="c in categories" :key="c" class="pill"
+        :class="!onlyFav && activeCategory === c ? 'pill-on' : ''"
+        @click="onlyFav = false; activeCategory = c">{{ c }}</button>
+      <button v-if="favorites.length" type="button" class="pill pill-fav num"
+        :class="onlyFav ? 'pill-fav-on' : ''"
+        @click="onlyFav = !onlyFav">★ 收藏 · {{ favorites.length }}</button>
     </div>
     <div class="mx-auto w-full max-w-[1560px] px-3 md:px-6 py-1.5 flex items-center gap-1">
       <span class="text-[11px] text-[#55688a] shrink-0 mr-0.5">排序</span>
-      <button v-for="s in sorts" :key="s.key" class="sortbtn"
+      <button type="button" v-for="s in sorts" :key="s.key" class="sortbtn"
         :class="sortMode === s.key ? 'sortbtn-on' : ''" @click="sortMode = s.key">{{ s.label }}</button>
-      <span class="ml-auto text-[11px] text-[#55688a] shrink-0 pl-2">{{ filteredItems.length }} 项</span>
+      <button v-if="hasActiveFilters" type="button" class="reset-link shrink-0" @click="resetFilters">重置</button>
+      <span class="ml-auto text-[11px] text-[#55688a] shrink-0 pl-2 num">{{ filteredItems.length }} 项</span>
     </div>
     <div v-if="sortMode === 'pos'" class="mx-auto w-full max-w-[1560px] px-3 md:px-6 pb-1.5 -mt-0.5">
       <p class="text-[10px] text-[#7b8ca6] leading-tight">
@@ -259,57 +335,64 @@
     <!-- 空态 -->
     <div v-else-if="filteredItems.length === 0" class="py-20 text-center">
       <div class="text-3xl mb-2">🥲</div>
-      <p class="text-[13px] text-[#7b8ca6]">没有匹配的品种</p>
-      <button class="btn-ghost mt-3" @click="resetFilters">清空筛选条件</button>
+      <p class="text-[13px] text-[#7b8ca6]">{{ onlyFav ? '暂无匹配的收藏品种' : '没有匹配的品种' }}</p>
+      <button type="button" class="btn-ghost mt-3" @click="resetFilters">清空筛选条件</button>
     </div>
 
     <!-- 卡片网格：手机单列 / 平板 2 列 / 桌面 3-4 列 -->
     <div v-else class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 md:gap-3">
-      <article v-for="item in filteredItems" :key="item.name"
+      <article v-for="entry in filteredItems" :key="entry.item.name"
         class="card card-press cursor-pointer select-none"
-        :class="[tierClass(item), isComparing(item) ? 'card-cmp' : '']"
-        @click="onCardClick(item)"
-        @touchstart.passive="pressStart(item)" @touchend="pressEnd" @touchmove.passive="pressEnd" @touchcancel="pressEnd"
-        @mousedown="pressStart(item)" @mouseup="pressEnd" @mouseleave="pressEnd">
+        :class="[entry.tierClass, compareNameSet.has(entry.item.name) ? 'card-cmp' : '']"
+        @click="onCardClick(entry.item)"
+        @touchstart.passive="pressStart(entry.item)" @touchend="pressEnd" @touchmove.passive="pressEnd" @touchcancel="pressEnd"
+        @mousedown="pressStart(entry.item)" @mouseup="pressEnd" @mouseleave="pressEnd">
 
-        <!-- 名称 + 徽标 -->
+        <!-- 名称 + 徽标 + 快捷操作 -->
         <div class="flex items-start gap-1.5">
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-1.5">
-              <h3 class="truncate text-[15px] font-semibold text-[#e8eefb]">{{ item.name }}</h3>
-              <span v-if="tierName(item) !== 'real'" class="chip shrink-0"
-                :class="tierName(item) === 'ref' ? 'chip-ref'
-                     : tierName(item) === 'partial' ? 'chip-partial' : 'chip-mock'">{{ tierText(item) }}</span>
-              <span v-if="isComparing(item)" class="chip chip-cmp shrink-0">对比中</span>
+              <h3 class="truncate text-[15px] font-semibold text-[#e8eefb]">{{ entry.item.name }}</h3>
+              <span v-if="entry.tier !== 'real'" class="chip shrink-0" :class="entry.tierChipClass">{{ entry.tierText }}</span>
+              <span v-if="compareNameSet.has(entry.item.name)" class="chip chip-cmp shrink-0">对比中</span>
             </div>
             <div class="mt-1 flex items-center gap-1 overflow-hidden">
-              <span class="chip chip-cat">{{ item.category }}</span>
-              <span class="chip" :class="sourceClass(item)">{{ sourceLabel(item) }}</span>
+              <span class="chip chip-cat">{{ entry.item.category }}</span>
+              <span class="chip" :class="entry.sourceClass">{{ entry.sourceLabel }}</span>
             </div>
           </div>
-          <button @click.stop="toggleFav(item)" class="shrink-0 -mt-1 -mr-1 p-1 text-[15px] leading-none"
-            :class="isFav(item) ? 'text-[#f0b429]' : 'text-[#33425e]'">{{ isFav(item) ? '★' : '☆' }}</button>
+          <div class="card-actions">
+            <button type="button" @click.stop="toggleCompare(entry.item)"
+              class="icon-btn" :class="compareNameSet.has(entry.item.name) ? 'cmp-on' : ''"
+              :title="compareNameSet.has(entry.item.name) ? '移出对比' : '加入双品种对比'"
+              :aria-label="compareNameSet.has(entry.item.name) ? '移出对比' : '加入对比'">⇄</button>
+            <button type="button" @click.stop="toggleFav(entry.item)"
+              class="icon-btn text-[15px]" :class="favSet.has(entry.item.name) ? 'fav-on' : ''"
+              :title="favSet.has(entry.item.name) ? '取消收藏' : '收藏'"
+              :aria-label="favSet.has(entry.item.name) ? '取消收藏' : '收藏'">{{ favSet.has(entry.item.name) ? '★' : '☆' }}</button>
+          </div>
         </div>
 
         <!-- 价格 + 迷你走势 -->
         <div class="mt-2 flex items-end justify-between gap-1.5">
           <div class="min-w-0">
             <div class="flex items-baseline gap-1">
-              <span class="text-[25px] md:text-[26px] leading-none font-bold tracking-tight text-white">
-                <span class="text-[13px] font-semibold text-[#93a4bf] align-[2px]">¥</span>{{ priceOf(item).toFixed(2) }}
+              <span class="text-[25px] md:text-[26px] leading-none font-bold tracking-tight text-white num">
+                <span class="text-[13px] font-semibold text-[#93a4bf] align-[2px]">¥</span>{{ priceOf(entry.item).toFixed(2) }}
               </span>
-              <span class="text-[10px] text-[#55688a] whitespace-nowrap">{{ unitLabelOf(item) }}</span>
+              <span class="text-[10px] text-[#55688a] whitespace-nowrap">{{ entry.unitLabel }}</span>
             </div>
             <div class="mt-1.5 flex items-center gap-1.5 min-w-0">
-              <span class="delta shrink-0" :class="deltaClass(item)">{{ deltaText(item) }}</span>
-              <span class="text-[10px] text-[#55688a] truncate">{{ deltaCaption(item) }}</span>
+              <span class="delta shrink-0" :class="entry.deltaClass">{{ entry.deltaText }}</span>
+              <span class="text-[10px] text-[#55688a] truncate">{{ mode === 'supermarket' ? entry.deltaCaptionSuper : entry.deltaCaptionMarket }}</span>
             </div>
           </div>
-          <svg v-if="sparkSegs(item).length" viewBox="0 0 100 34" class="w-[78px] md:w-[86px] h-[32px] shrink-0" preserveAspectRatio="none">
-            <polygon v-if="sparkArea(item)" :points="sparkArea(item)" :fill="sparkColor(item)" opacity="0.08"></polygon>
-            <polyline v-for="(seg, si) in sparkSegs(item)" :key="si" :points="seg" fill="none"
-              :stroke="sparkColor(item)" :stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"
-              :stroke-dasharray="tierName(item) === 'real' ? 'none' : '3 2.4'" opacity="0.9"></polyline>
+          <svg v-if="entry.sparkSegs.length" viewBox="0 0 100 34" class="w-[78px] md:w-[86px] h-[32px] shrink-0"
+               preserveAspectRatio="none" aria-hidden="true">
+            <polygon v-if="entry.sparkArea" :points="entry.sparkArea" :fill="entry.sparkColor" opacity="0.09"></polygon>
+            <polyline v-for="(seg, si) in entry.sparkSegs" :key="si" :points="seg" fill="none"
+              :stroke="entry.sparkColor" :stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"
+              :stroke-dasharray="entry.tier === 'real' ? 'none' : '3 2.4'" opacity="0.92"></polyline>
           </svg>
           <span v-else class="w-[78px] md:w-[86px] shrink-0 text-right text-[10px] text-[#3f4d68] leading-tight">
             无连续<br>走势
@@ -317,40 +400,40 @@
         </div>
 
         <!-- 位置：仅实测品种给百分位 -->
-        <div v-if="tierName(item) === 'real' && !isStable(item)" class="mt-2.5 grid grid-cols-2 gap-2.5">
+        <div v-if="entry.tier === 'real' && !entry.isStable" class="mt-2.5 grid grid-cols-2 gap-2.5">
           <div>
             <div class="flex items-baseline justify-between gap-1">
               <span class="text-[10px] text-[#55688a]">近3月</span>
-              <span class="text-[11px] font-semibold" :class="posTextClass(pct3(item))">{{ pct3(item) }}%</span>
+              <span class="text-[11px] font-semibold num" :class="entry.posText3">{{ entry.pct3 }}%</span>
             </div>
-            <div class="pbar"><i :style="{ width: pct3(item) + '%' }" :class="posBarClass(pct3(item))"></i>
-              <u :style="{ left: pct3(item) + '%' }"></u></div>
+            <div class="pbar"><i :style="{ width: entry.pct3 + '%' }" :class="entry.posBar3"></i>
+              <u :style="{ left: entry.pct3 + '%' }"></u></div>
           </div>
           <div>
             <div class="flex items-baseline justify-between gap-1">
               <span class="text-[10px] text-[#55688a]">近1年</span>
-              <span class="text-[11px] font-semibold" :class="posTextClass(pct1y(item))">{{ pct1y(item) }}%</span>
+              <span class="text-[11px] font-semibold num" :class="entry.posText1y">{{ entry.pct1y }}%</span>
             </div>
-            <div class="pbar"><i :style="{ width: pct1y(item) + '%' }" :class="posBarClass(pct1y(item))"></i>
-              <u :style="{ left: pct1y(item) + '%' }"></u></div>
+            <div class="pbar"><i :style="{ width: entry.pct1y + '%' }" :class="entry.posBar1y"></i>
+              <u :style="{ left: entry.pct1y + '%' }"></u></div>
           </div>
         </div>
-        <div v-else-if="isStable(item)" class="mt-2.5 flex items-center gap-1.5">
+        <div v-else-if="entry.isStable" class="mt-2.5 flex items-center gap-1.5">
           <span class="chip chip-flat shrink-0">价格平稳</span>
-          <span class="text-[10px] text-[#55688a] truncate">{{ rangeText(item, 52) }}</span>
+          <span class="text-[10px] text-[#55688a] truncate num">{{ entry.range52 }}</span>
         </div>
         <div v-else class="mt-2.5 flex items-center gap-1.5">
           <span class="chip chip-partial shrink-0">位置 —</span>
-          <span class="text-[10px] text-[#55688a] truncate">{{ noPosReason(item) }}</span>
+          <span class="text-[10px] text-[#55688a] truncate">{{ entry.noPosReason }}</span>
         </div>
 
         <!-- 商超信息 -->
         <div v-if="mode === 'supermarket'" class="mt-2 pt-1.5 border-t border-[#16233c] flex items-center gap-1.5 flex-wrap">
-          <span class="chip shrink-0" :class="isCheapestStore(item) ? 'chip-real' : 'chip-cat'">{{ item.storeName }}</span>
-          <span v-if="priceDiff(item) > 0.005" class="chip d-up">贵 ¥{{ priceDiff(item).toFixed(2) }}</span>
-          <span v-else-if="priceDiff(item) < -0.005" class="chip d-down">省 ¥{{ Math.abs(priceDiff(item)).toFixed(2) }}</span>
+          <span class="chip shrink-0" :class="entry.isCheapestStore ? 'chip-real' : 'chip-cat'">{{ entry.item.storeName }}</span>
+          <span v-if="entry.priceDiff > 0.005" class="chip d-up num">贵 ¥{{ entry.priceDiff.toFixed(2) }}</span>
+          <span v-else-if="entry.priceDiff < -0.005" class="chip d-down num">省 ¥{{ Math.abs(entry.priceDiff).toFixed(2) }}</span>
           <span v-else class="chip d-flat">与市场价持平</span>
-          <span class="text-[10px] text-[#55688a] ml-auto">市场 ¥{{ item.currentPrice.toFixed(2) }}</span>
+          <span class="text-[10px] text-[#55688a] ml-auto num">市场 ¥{{ entry.item.currentPrice.toFixed(2) }}</span>
         </div>
       </article>
     </div>
@@ -373,7 +456,7 @@
       </p>
       <p class="text-[11px] text-[#5f7192] leading-relaxed">
         52 周波动小于 1.5% 判为「价格平稳」，不展示百分位；整月停报后重新上市的品种标注「季节性上市」，不计入涨跌榜。
-        长按卡片可加入对比（选 2 个），点击查看走势图。
+        点击卡片右上角 ⇄ 或长按卡片可加入双品种对比，点击卡片查看 52 周走势图。
       </p>
     </div>
   </main>
@@ -382,54 +465,54 @@
   <transition name="fade">
     <div v-if="compareList.length" class="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-1.5rem)] max-w-md">
       <div class="bg-[#16233c] border border-[#2c3d60] rounded-xl px-3.5 py-2.5 flex items-center gap-3 shadow-2xl">
-        <span class="text-[11px] text-[#e8eefb] shrink-0">已选 {{ compareList.length }}/2</span>
+        <span class="text-[11px] text-[#e8eefb] shrink-0 num">已选 {{ compareList.length }}/2</span>
         <span class="text-[11px] text-[#93a4bf] truncate flex-1">{{ compareNames }}</span>
-        <button @click="clearCompare" class="text-[11px] px-2.5 py-1 rounded-full bg-[#1e2b47] text-[#cbd5e1] shrink-0">清除</button>
+        <button type="button" @click="clearCompare" class="text-[11px] px-2.5 py-1 rounded-full bg-[#1e2b47] text-[#cbd5e1] shrink-0">清除</button>
       </div>
     </div>
   </transition>
 
   <!-- ================= 涨跌榜 ================= -->
   <transition name="fade">
-    <div v-if="rankVisible" @click="rankVisible = false" class="fixed inset-0 z-50 bg-[#03070f]/80"></div>
+    <div v-if="rankVisible" @click="closeRank" class="fixed inset-0 z-50 bg-[#03070f]/80"></div>
   </transition>
-  <div v-if="rankVisible" class="fixed inset-0 z-50 flex items-end md:items-center justify-center md:p-6 pointer-events-none">
+  <div v-if="rankVisible" class="fixed inset-0 z-50 flex items-end md:items-center justify-center md:p-6 pointer-events-none"
+       role="dialog" aria-modal="true" aria-label="今日涨跌榜">
     <div class="dialog pointer-events-auto relative w-full md:w-[560px] max-h-[80vh] md:max-h-[78vh]
                 bg-[#0d1526] border border-[#1e2b47] rounded-t-2xl md:rounded-2xl flex flex-col overflow-hidden shadow-2xl">
       <div class="px-4 md:px-5 pt-3.5 md:pt-4 pb-2 border-b border-[#16233c] shrink-0">
         <div class="flex items-center justify-between">
           <h3 class="text-[15px] font-bold text-[#e8eefb]">今日涨跌榜</h3>
-          <button @click="rankVisible = false" class="text-[#55688a] text-[15px] leading-none px-1">✕</button>
+          <button type="button" @click="closeRank" aria-label="关闭涨跌榜" class="text-[#55688a] text-[15px] leading-none px-1">✕</button>
         </div>
         <div class="mt-2.5 flex gap-2">
-          <button @click="rankTab = 'up'" class="sortbtn flex-1 h-7"
+          <button type="button" @click="rankTab = 'up'" class="sortbtn flex-1 h-7"
             :class="rankTab === 'up' ? 'bg-[#f87171]/15 text-[#f87171] font-semibold' : 'bg-[#111c31]'">涨幅 TOP10</button>
-          <button @click="rankTab = 'down'" class="sortbtn flex-1 h-7"
+          <button type="button" @click="rankTab = 'down'" class="sortbtn flex-1 h-7"
             :class="rankTab === 'down' ? 'bg-[#34d399]/15 text-[#34d399] font-semibold' : 'bg-[#111c31]'">跌幅 TOP10</button>
         </div>
-        <div class="mt-2 flex gap-3 text-[11px] text-[#7b8ca6]">
+        <div class="mt-2 flex gap-3 text-[11px] text-[#7b8ca6] num">
           <span>涨 <b class="text-[#f87171]">{{ stats.up }}</b></span>
           <span>跌 <b class="text-[#34d399]">{{ stats.down }}</b></span>
           <span>平 <b class="text-[#93a4bf]">{{ stats.flat }}</b></span>
-          <span class="ml-auto text-[10px] text-[#55688a]">仅实测 {{ realCount }} 种参与</span>
+          <span class="ml-auto text-[10px] text-[#55688a]">仅实测 {{ rankEligibleCount }} 种参与</span>
         </div>
       </div>
       <div class="flex-1 overflow-y-auto px-4 md:px-5 pb-5">
-        <div v-for="(it, i) in rankList" :key="'rk' + it.name"
-          @click="rankVisible = false; openDetail([it])"
-          class="flex items-center gap-2.5 py-2.5 border-b border-[#16233c] last:border-0 cursor-pointer">
-          <span class="w-5 text-center text-[12px] font-bold"
+        <div v-for="(entry, i) in rankList" :key="'rk' + entry.item.name"
+          @click="closeRank(); openDetail([entry.item])"
+          class="rank-row flex items-center gap-2.5 py-2.5 border-b border-[#16233c] last:border-0 cursor-pointer">
+          <span class="w-5 text-center text-[12px] font-bold num"
             :class="i < 3 ? (rankTab === 'up' ? 'text-[#f87171]' : 'text-[#34d399]') : 'text-[#475569]'">{{ i + 1 }}</span>
           <div class="flex-1 min-w-0">
             <div class="flex items-center gap-1.5">
-              <span class="text-[13px] font-medium text-[#e8eefb] truncate">{{ it.name }}</span>
-              <span class="text-[10px] text-[#55688a]">{{ it.category }}</span>
-              <span v-if="isReopen(it)" class="chip chip-flat shrink-0">季节性</span>
+              <span class="text-[13px] font-medium text-[#e8eefb] truncate">{{ entry.item.name }}</span>
+              <span class="text-[10px] text-[#55688a]">{{ entry.item.category }}</span>
             </div>
-            <div class="text-[10px] text-[#55688a] mt-0.5">¥{{ it.currentPrice.toFixed(2) }} {{ unitShort(it) }} · {{ sourceLabel(it) }}</div>
+            <div class="text-[10px] text-[#55688a] mt-0.5 num">¥{{ entry.item.currentPrice.toFixed(2) }} {{ entry.unitShort }} · {{ entry.sourceLabel }}</div>
           </div>
-          <span class="text-[13px] font-bold" :class="change(it) > 0 ? 'text-[#f87171]' : 'text-[#34d399]'">
-            {{ change(it) > 0 ? '+' : '' }}{{ change(it).toFixed(2) }}%
+          <span class="text-[13px] font-bold num" :class="entry.change > 0.005 ? 'text-[#f87171]' : entry.change < -0.005 ? 'text-[#34d399]' : 'text-[#93a4bf]'">
+            {{ formatSignedPct(entry.change) }}
           </span>
         </div>
       </div>
@@ -440,7 +523,8 @@
   <transition name="fade">
     <div v-if="detailVisible" @click="closeDetail" class="fixed inset-0 z-50 bg-[#03070f]/85"></div>
   </transition>
-  <div v-if="detailVisible" class="fixed inset-0 z-50 flex items-end md:items-center justify-center md:p-6 pointer-events-none">
+  <div v-if="detailVisible" class="fixed inset-0 z-50 flex items-end md:items-center justify-center md:p-6 pointer-events-none"
+       role="dialog" aria-modal="true" aria-label="品种价格详情">
     <div class="dialog pointer-events-auto relative w-full md:w-[900px] max-h-[92vh] md:max-h-[86vh]
                 bg-[#0d1526] border border-[#1e2b47] rounded-t-2xl md:rounded-2xl flex flex-col overflow-hidden shadow-2xl">
 
@@ -461,12 +545,12 @@
               <template v-if="detailItems.length === 1 && detailItems[0]">
                 <span class="chip chip-cat">{{ detailItems[0].category }}</span>
                 <span class="chip" :class="sourceClass(detailItems[0])">{{ sourceLabel(detailItems[0]) }}</span>
-                <span>更新 {{ detailItems[0].updated || '—' }}</span>
+                <span class="num">更新 {{ detailItems[0].updated || '—' }}</span>
               </template>
-              <span v-else>长按选中 · 双品种对比</span>
+              <span v-else>双品种走势对比</span>
             </div>
           </div>
-          <button @click="closeDetail" class="text-[#55688a] text-[16px] leading-none px-1 shrink-0">✕</button>
+          <button type="button" @click="closeDetail" aria-label="关闭详情" class="text-[#55688a] text-[16px] leading-none px-1 shrink-0">✕</button>
         </div>
       </div>
 
@@ -478,7 +562,7 @@
           <div>
             <div v-if="detailItems.length === 1 && detailItems[0]">
               <div class="flex items-baseline gap-1.5">
-                <span class="text-[34px] leading-none font-bold tracking-tight text-white">
+                <span class="text-[34px] leading-none font-bold tracking-tight text-white num">
                   <span class="text-[15px] font-semibold text-[#93a4bf] align-[3px]">¥</span>{{ priceOf(detailItems[0]).toFixed(2) }}
                 </span>
                 <span class="text-[11px] text-[#55688a]">{{ unitLabelOf(detailItems[0]) }}</span>
@@ -494,11 +578,18 @@
               <div v-for="(it, i) in detailItems" :key="'c' + it.name"
                 class="flex items-center gap-2 bg-[#111c31] border border-[#1e2b47] rounded-lg px-3 py-2">
                 <span class="w-1.5 h-1.5 rounded-full shrink-0" :style="{ background: i === 0 ? '#34d399' : '#60a5fa' }"></span>
-                <span class="text-[12px] text-[#cbd5e1] truncate flex-1">{{ it.name }}</span>
-                <span class="text-[15px] font-bold text-white">¥{{ priceOf(it).toFixed(2) }}</span>
+                <div class="min-w-0 flex-1">
+                  <div class="text-[12px] text-[#cbd5e1] truncate">{{ it.name }}</div>
+                  <div class="text-[9px] text-[#55688a]">{{ unitLabelOf(it) }} · {{ sourceLabel(it) }}</div>
+                </div>
+                <span class="text-[15px] font-bold text-white num">¥{{ priceOf(it).toFixed(2) }}</span>
               </div>
-              <p v-if="compareGap !== null" class="text-[10px] text-[#7b8ca6]">
-                价差 ¥{{ Math.abs(compareGap).toFixed(2) }}（{{ compareGap > 0 ? '前者更贵' : '后者更贵' }}）
+              <p v-if="compareUnitMismatch" class="text-[10px] text-[#f0b429] leading-relaxed">
+                两个品种计价单位不同（{{ unitLabelOf(detailItems[0]) }} vs {{ unitLabelOf(detailItems[1]) }}），不计算直接价差。
+              </p>
+              <p v-else-if="compareGap !== null" class="text-[10px] text-[#7b8ca6] num">
+                <template v-if="Math.abs(compareGap) < 0.005">两者当前报价持平</template>
+                <template v-else>价差 ¥{{ Math.abs(compareGap).toFixed(2) }}（{{ compareGap > 0 ? '前者更贵' : '后者更贵' }}）</template>
               </p>
             </div>
 
@@ -506,25 +597,25 @@
             <div v-if="singleIsReal && !isStable(detailItems[0])" class="mt-3 grid grid-cols-2 gap-2">
               <div class="bg-[#111c31] border border-[#1e2b47] rounded-xl p-2.5">
                 <div class="text-[10px] text-[#55688a]">近 3 个月位置</div>
-                <div class="text-[17px] font-bold leading-tight mt-0.5" :class="posTextClass(pct3(detailItems[0]))">
+                <div class="text-[17px] font-bold leading-tight mt-0.5 num" :class="posTextClass(pct3(detailItems[0]))">
                   {{ pct3(detailItems[0]) }}%
                 </div>
                 <div class="pbar"><i :style="{ width: pct3(detailItems[0]) + '%' }" :class="posBarClass(pct3(detailItems[0]))"></i></div>
-                <div class="text-[9px] text-[#55688a] mt-1.5 truncate">{{ rangeText(detailItems[0], 13) }}</div>
+                <div class="text-[9px] text-[#55688a] mt-1.5 truncate num">{{ rangeText(detailItems[0], 13) }}</div>
               </div>
               <div class="bg-[#111c31] border border-[#1e2b47] rounded-xl p-2.5">
                 <div class="text-[10px] text-[#55688a]">近 1 年位置</div>
-                <div class="text-[17px] font-bold leading-tight mt-0.5" :class="posTextClass(pct1y(detailItems[0]))">
+                <div class="text-[17px] font-bold leading-tight mt-0.5 num" :class="posTextClass(pct1y(detailItems[0]))">
                   {{ pct1y(detailItems[0]) }}%
                 </div>
                 <div class="pbar"><i :style="{ width: pct1y(detailItems[0]) + '%' }" :class="posBarClass(pct1y(detailItems[0]))"></i></div>
-                <div class="text-[9px] text-[#55688a] mt-1.5 truncate">{{ rangeText(detailItems[0], 52) }}</div>
+                <div class="text-[9px] text-[#55688a] mt-1.5 truncate num">{{ rangeText(detailItems[0], 52) }}</div>
               </div>
             </div>
             <div v-else-if="singleIsReal && isStable(detailItems[0])"
               class="mt-3 bg-[#111c31] border border-[#1e2b47] rounded-xl p-3 flex items-center gap-2">
               <span class="chip chip-flat shrink-0">价格平稳</span>
-              <span class="text-[11px] text-[#93a4bf]">近一年几乎无波动 · {{ rangeText(detailItems[0], 52) }}</span>
+              <span class="text-[11px] text-[#93a4bf] num">近一年几乎无波动 · {{ rangeText(detailItems[0], 52) }}</span>
             </div>
             <div v-else-if="detailItems.length === 1"
               class="mt-3 bg-[#111c31] border border-dashed border-[#2c3d60] rounded-xl p-3">
@@ -543,8 +634,8 @@
                 <span class="chip chip-cat">{{ detailItems[0].storeName }}</span>
               </div>
               <div class="mt-1.5 flex items-baseline gap-2">
-                <span class="text-[15px] font-bold text-white">¥{{ detailItems[0].supermarketPrice.toFixed(2) }}</span>
-                <span class="chip" :class="priceDiff(detailItems[0]) > 0.005 ? 'd-up' : priceDiff(detailItems[0]) < -0.005 ? 'd-down' : 'd-flat'">
+                <span class="text-[15px] font-bold text-white num">¥{{ detailItems[0].supermarketPrice.toFixed(2) }}</span>
+                <span class="chip num" :class="priceDiff(detailItems[0]) > 0.005 ? 'd-up' : priceDiff(detailItems[0]) < -0.005 ? 'd-down' : 'd-flat'">
                   {{ priceDiff(detailItems[0]) > 0.005 ? '比市场贵 ¥' + priceDiff(detailItems[0]).toFixed(2)
                    : priceDiff(detailItems[0]) < -0.005 ? '比市场省 ¥' + Math.abs(priceDiff(detailItems[0])).toFixed(2)
                    : '与市场持平' }}
@@ -582,20 +673,26 @@
 
       <!-- 底部 -->
       <div class="shrink-0 px-4 md:px-6 py-2.5 border-t border-[#16233c] flex gap-2">
-        <button @click="toggleFav(detailItems[0])" v-if="detailItems.length === 1"
+        <button v-if="detailItems.length === 1" type="button" @click="toggleFav(detailItems[0])"
           class="btn-ghost flex-1 md:flex-none md:px-4"
           :class="isFav(detailItems[0]) ? 'text-[#f0b429] border-[#f0b429]/40' : ''">
           {{ isFav(detailItems[0]) ? '★ 已收藏' : '☆ 收藏' }}
         </button>
-        <button @click="closeDetail" class="btn-ghost flex-1 md:flex-none md:px-6">关闭</button>
+        <button v-if="detailItems.length === 1" type="button" @click="addCompareFromDetail(detailItems[0])"
+          class="btn-ghost flex-1 md:flex-none md:px-4"
+          :class="isComparing(detailItems[0]) ? 'text-[#f0b429] border-[#f0b429]/40' : ''">
+          {{ isComparing(detailItems[0]) ? '⇄ 已在对比' : '⇄ 加入对比' }}
+        </button>
+        <button type="button" @click="closeDetail" class="btn-ghost flex-1 md:flex-none md:px-6">关闭</button>
       </div>
     </div>
   </div>
 
   <!-- Toast -->
   <transition name="fade">
-    <div v-if="toast" class="fixed top-1/3 left-1/2 -translate-x-1/2 z-[60] bg-[#16233c] border border-[#2c3d60]
-      text-[#e8eefb] text-[11px] px-3.5 py-2 rounded-full shadow-xl whitespace-nowrap">{{ toast }}</div>
+    <div v-if="toast" role="status" aria-live="polite"
+      class="fixed top-1/3 left-1/2 -translate-x-1/2 z-[60] bg-[#16233c] border border-[#2c3d60]
+             text-[#e8eefb] text-[11px] px-3.5 py-2 rounded-full shadow-xl whitespace-nowrap">{{ toast }}</div>
   </transition>
 </div>
 
@@ -627,9 +724,21 @@ const MOCK_ITEMS = [
 
 const FAV_KEY = 'wh_cailanzi_favorites';
 const SPARK_LEN = 13;
-let chartInstance = null;
+const SOURCE_LABELS = {
+  fgj: '发改委·每日',
+  agri: '农业局·批发',
+  com: '商务局·周报',
+  xfd: '新发地·批发',
+  prov: '省级·参考',
+  nat: '全国·参考',
+  mock: '演示'
+};
+const CATEGORY_ORDER = ['蔬菜', '水果', '肉禽蛋', '水产', '米面粮油', '豆制品'];
 
-/* ---------- 日期工具（用 updated 反推周序，避免编造日期） ---------- */
+let chartInstance = null;
+let chartResizeObserver = null;
+
+/* ---------- 通用纯函数（供预计算与详情弹窗复用） ---------- */
 function parseYmd(s) {
   const m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
   return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null;
@@ -642,35 +751,238 @@ function shiftDays(d, n) {
 function mmdd(d) {
   return String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 }
+function escHtml(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
 
 /* 序列里的空档：null / undefined / 非数字 / <=0 都算缺数据，绝不补值 */
 function isGap(v) {
   return v === null || v === undefined || v === '' || !isFinite(v) || Number(v) <= 0;
 }
 
-/* 迷你走势：按缺数据切段，段内不跨越空档 */
-function sparkSegments(hist) {
-  const data = (hist || []).slice(-SPARK_LEN);
-  if (data.length < 2) return [];
-  const valid = data.filter(v => !isGap(v)).map(Number);
-  if (valid.length < 2) return [];
+/* 涨跌百分比格式：统一使用 +5.24% / -5.24%，禁用 ↑/↓（易被误读） */
+function formatSignedPct(c) {
+  if (Math.abs(c) < 0.005) return '持平';
+  return (c > 0 ? '+' : '-') + Math.abs(c).toFixed(2) + '%';
+}
+
+function sourceKeyOf(it) {
+  const s = (it && it.source) || '';
+  if (s.includes('发改委')) return 'fgj';
+  if (s.includes('农业农村')) return 'agri';
+  if (s.includes('商务局')) return 'com';
+  if (s.includes('新发地')) return 'xfd';
+  if (s.includes('省')) return 'prov';
+  if (s.includes('全国')) return 'nat';
+  return 'mock';
+}
+
+function isReopenItem(it) {
+  return !!(it && it.prevObsAge && it.prevObsAge > 4);
+}
+
+function buildSeries(it) {
+  const h = ((it && it.history) || []).map(v => (isGap(v) ? null : Number(v)));
+  const g = isReopenItem(it) ? Math.max(0, (it.prevObsAge || 0) - 1) : 0;
+  if (g > 0 && h.length > g) {
+    for (let i = h.length - 1 - g; i < h.length - 1; i++) h[i] = null;
+  }
+  return h;
+}
+
+/* 迷你走势：按缺数据切段，段内不跨越空档，同时返回单段填充面积 */
+function computeSpark(series) {
+  const data = (series || []).slice(-SPARK_LEN);
+  if (data.length < 2) return { segs: [], area: '' };
+  const valid = data.filter(v => v !== null);
+  if (valid.length < 2) return { segs: [], area: '' };
   const W = 100, H = 34, PAD = 3;
   const min = Math.min(...valid), max = Math.max(...valid);
   const rng = (max - min) || 1;
   const xy = data.map((v, i) => {
-    if (isGap(v)) return null;
+    if (v === null) return null;
     const x = PAD + i * (W - PAD * 2) / (data.length - 1);
-    const y = H - PAD - ((Number(v) - min) / rng) * (H - PAD * 2);
+    const y = H - PAD - ((v - min) / rng) * (H - PAD * 2);
     return [x.toFixed(1), y.toFixed(1)];
   });
-  const segs = [];
+  const rawSegs = [];
   let cur = [];
-  xy.forEach(p => {
-    if (p === null) { if (cur.length > 1) segs.push(cur); cur = []; }
-    else cur.push(p);
-  });
-  if (cur.length > 1) segs.push(cur);
-  return segs.map(s => s.map(p => p.join(',')).join(' '));
+  for (let i = 0; i < xy.length; i++) {
+    if (xy[i] === null) { if (cur.length > 1) rawSegs.push(cur); cur = []; }
+    else cur.push(xy[i]);
+  }
+  if (cur.length > 1) rawSegs.push(cur);
+  const segs = rawSegs.map(s => s.map(p => p.join(',')).join(' '));
+  let area = '';
+  if (rawSegs.length === 1) {
+    const pts = rawSegs[0];
+    area = [[pts[0][0], 34], ...pts, [pts[pts.length - 1][0], 34]].map(p => p.join(',')).join(' ');
+  }
+  return { segs, area };
+}
+
+function calcPercentile(validNums, weeks) {
+  const h = validNums.slice(-weeks);
+  if (!h.length) return 0;
+  const cur = h[h.length - 1];
+  let below = 0;
+  for (let i = 0; i < h.length; i++) if (h[i] <= cur) below++;
+  return Math.min(100, Math.round(below / h.length * 100));
+}
+
+function calcRangeText(validNums, weeks) {
+  const h = validNums.slice(-weeks);
+  if (!h.length) return '';
+  let lo = h[0], hi = h[0];
+  for (let i = 1; i < h.length; i++) {
+    if (h[i] < lo) lo = h[i];
+    if (h[i] > hi) hi = h[i];
+  }
+  return `当前 ${h[h.length - 1].toFixed(2)} · 区间 ${lo.toFixed(2)}~${hi.toFixed(2)}`;
+}
+
+function posTextClassOf(p) { return p >= 70 ? 'p-high' : p <= 30 ? 'p-low' : 'p-mid'; }
+function posBarClassOf(p) { return p >= 70 ? 'bar-high' : p <= 30 ? 'bar-low' : 'bar-mid'; }
+
+/* 一次性预计算单品种的全部派生字段，避免渲染/筛选/排序期间重复遍历 52 周数组 */
+function enrichItem(it) {
+  const rawHist = (it && it.history) || [];
+  const validNums = [];
+  for (let i = 0; i < rawHist.length; i++) {
+    if (!isGap(rawHist[i])) validNums.push(Number(rawHist[i]));
+  }
+  const validWeeks = validNums.length;
+
+  let tier = 'real';
+  if (!it) tier = 'ref';
+  else if (it.historyKind === 'random') tier = 'mock';
+  else if (it.historyReal !== true) tier = 'ref';
+  else if (rawHist.length - validWeeks > 4) tier = 'partial';
+
+  const tierText = tier === 'partial' ? `实测${validWeeks}周`
+    : tier === 'mock' ? '模拟'
+    : tier === 'ref' ? '推算' : '实测';
+  const tierClass = tier === 'real' ? 'card-real'
+    : tier === 'ref' ? 'card-ref'
+    : tier === 'partial' ? 'card-partial' : 'card-mock';
+  const tierChipClass = tier === 'ref' ? 'chip-ref'
+    : tier === 'partial' ? 'chip-partial' : 'chip-mock';
+  const noPosReason = tier === 'partial' ? `仅 ${validWeeks} 周实测，不作位置判断`
+    : tier === 'mock' ? '模拟数据，不作位置判断'
+    : '无逐周实测价，按分类指数推算';
+
+  // 52 周波动 < 1.5% 判为「价格平稳」
+  let isStable = false;
+  if (validWeeks >= 8) {
+    let sum = 0, lo = validNums[0], hi = validNums[0];
+    for (let i = 0; i < validWeeks; i++) {
+      const v = validNums[i];
+      sum += v;
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    const avg = sum / validWeeks;
+    if (avg > 0 && (hi - lo) / avg < 0.015) isStable = true;
+  }
+
+  const isReopen = isReopenItem(it);
+  let change = 0;
+  if (validWeeks >= 2) {
+    const prev = validNums[validWeeks - 2];
+    const cur = validNums[validWeeks - 1];
+    change = prev ? (cur - prev) / prev * 100 : 0;
+  }
+
+  let deltaText, deltaClass, deltaCaptionMarket, deltaCaptionSuper;
+  if (isReopen) {
+    deltaText = '季节性上市';
+    deltaClass = 'd-flat';
+    deltaCaptionMarket = '停报后重新上市，不计周环比';
+    deltaCaptionSuper = deltaCaptionMarket;
+  } else if (tier === 'partial') {
+    deltaText = '—';
+    deltaClass = 'd-unknown';
+    deltaCaptionMarket = `仅 ${validWeeks} 周实测，无实测前值`;
+    deltaCaptionSuper = deltaCaptionMarket;
+  } else if (tier === 'mock') {
+    deltaText = '—';
+    deltaClass = 'd-unknown';
+    deltaCaptionMarket = '模拟数据，无实测前值';
+    deltaCaptionSuper = deltaCaptionMarket;
+  } else if (tier === 'ref') {
+    deltaText = formatSignedPct(change);
+    deltaClass = 'd-ref';
+    deltaCaptionMarket = '推算周环比';
+    deltaCaptionSuper = '推算周环比（市场价）';
+  } else {
+    deltaText = formatSignedPct(change);
+    deltaClass = change > 0.005 ? 'd-up' : change < -0.005 ? 'd-down' : 'd-flat';
+    deltaCaptionMarket = '周环比';
+    deltaCaptionSuper = '市场价周环比';
+  }
+
+  const series = buildSeries(it);
+  const spark = computeSpark(series);
+  const sparkColor = tier !== 'real'
+    ? '#f0b429'
+    : (change > 0.005 ? '#f87171' : change < -0.005 ? '#34d399' : '#64748b');
+
+  const pct3 = calcPercentile(validNums, 13);
+  const pct1y = calcPercentile(validNums, 52);
+  const range13 = calcRangeText(validNums, 13);
+  const range52 = calcRangeText(validNums, 52);
+
+  const srcKey = sourceKeyOf(it);
+  const sourceLabel = SOURCE_LABELS[srcKey];
+  const sourceClass = 'src-' + srcKey;
+  const unitLabel = (it && it.unitLabel) || (it && it.unit === 'kg' ? '元/公斤' : '元/500g');
+  const unitShort = it && it.unit === 'kg' ? '/公斤' : '/500g';
+  const priceDiff = (Number(it && it.supermarketPrice) || 0) - (Number(it && it.currentPrice) || 0);
+  const isCheapestStore = !!(it && it.storeName && it.storeName.includes('中百'));
+  const letter = (((it && (it.pinyin || it.name)) || '?')[0] || '?').toUpperCase();
+  const searchKey = [it && it.name, it && it.pinyin, it && it.category].filter(Boolean).join('\t').toLowerCase();
+  const sortBucket = tier === 'real' ? (isStable ? 1 : 0) : (tier === 'partial' ? 2 : 3);
+
+  return {
+    item: it,
+    validWeeks,
+    tier,
+    tierText,
+    tierClass,
+    tierChipClass,
+    noPosReason,
+    isStable,
+    isReopen,
+    change,
+    deltaText,
+    deltaClass,
+    deltaCaptionMarket,
+    deltaCaptionSuper,
+    series,
+    sparkSegs: spark.segs,
+    sparkArea: spark.area,
+    sparkColor,
+    pct3,
+    pct1y,
+    range13,
+    range52,
+    posText3: posTextClassOf(pct3),
+    posBar3: posBarClassOf(pct3),
+    posText1y: posTextClassOf(pct1y),
+    posBar1y: posBarClassOf(pct1y),
+    sourceKey: srcKey,
+    sourceLabel,
+    sourceClass,
+    unitLabel,
+    unitShort,
+    priceDiff,
+    isCheapestStore,
+    letter,
+    searchKey,
+    sortBucket
+  };
 }
 
 const { createApp } = Vue;
@@ -682,6 +994,7 @@ const vm = createApp({
       searchQuery: '',
       activeCategory: '全部',
       activeLetter: '',
+      onlyFav: false,
       sortMode: 'default',
       sorts: [
         { key: 'default', label: '默认' },
@@ -707,101 +1020,139 @@ const vm = createApp({
     };
   },
   computed: {
+    enrichedItems() {
+      return this.items.map(enrichItem);
+    },
+    entryByItem() {
+      const m = new Map();
+      const list = this.enrichedItems;
+      for (let i = 0; i < list.length; i++) m.set(list[i].item, list[i]);
+      return m;
+    },
+    favSet() {
+      return new Set(this.favorites);
+    },
+    compareNameSet() {
+      return new Set(this.compareList.map(x => x.name));
+    },
+    hasActiveFilters() {
+      return !!(this.searchQuery || this.activeCategory !== '全部' || this.activeLetter
+        || this.activeSource || this.onlyFav || this.sortMode !== 'default');
+    },
+    latestUpdated() {
+      let best = '';
+      for (let i = 0; i < this.items.length; i++) {
+        const u = this.items[i].updated || '';
+        if (u > best) best = u;
+      }
+      return best;
+    },
     categories() {
-      const order = ['蔬菜', '水果', '肉禽蛋', '水产', '米面粮油', '豆制品'];
       const seen = [...new Set(this.items.map(i => i.category).filter(Boolean))];
-      const known = order.filter(c => seen.includes(c));
-      const extra = seen.filter(c => !order.includes(c)).sort();
+      const known = CATEGORY_ORDER.filter(c => seen.includes(c));
+      const extra = seen.filter(c => !CATEGORY_ORDER.includes(c)).sort();
       return ['全部', ...known, ...extra];
     },
     letters() {
       const q = this.searchQuery.toLowerCase();
-      const m = {};
-      this.items.forEach(it => {
-        if (this.mode === 'supermarket' && it.supermarketPrice == null) return;
-        if (this.activeSource && this.sourceLabel(it) !== this.activeSource) return;
-        if (this.activeCategory !== '全部' && it.category !== this.activeCategory) return;
-        if (q && !(it.name.includes(q) || (it.pinyin || '').toLowerCase().includes(q))) return;
-        const l = ((it.pinyin || it.name || '?')[0] || '?').toUpperCase();
-        m[l] = (m[l] || 0) + 1;
-      });
+      const favs = this.favSet;
+      const m = Object.create(null);
+      const list = this.enrichedItems;
+      for (let i = 0; i < list.length; i++) {
+        const e = list[i];
+        if (this.mode === 'supermarket' && e.item.supermarketPrice == null) continue;
+        if (this.activeSource && e.sourceLabel !== this.activeSource) continue;
+        if (this.onlyFav && !favs.has(e.item.name)) continue;
+        if (!this.onlyFav && this.activeCategory !== '全部' && e.item.category !== this.activeCategory) continue;
+        if (q && !e.searchKey.includes(q)) continue;
+        m[e.letter] = (m[e.letter] || 0) + 1;
+      }
       return Object.keys(m).sort().map(l => ({ letter: l, count: m[l] }));
     },
     filteredItems() {
       const q = this.searchQuery.toLowerCase();
-      const list = this.items.filter(it => {
-        const okCat = this.activeCategory === '全部' || it.category === this.activeCategory;
-        const okLetter = !this.activeLetter ||
-          ((it.pinyin || it.name || '?')[0] || '?').toUpperCase() === this.activeLetter;
-        const okSearch = !q || it.name.includes(q) || (it.pinyin || '').toLowerCase().includes(q);
-        const okMode = this.mode === 'market' || it.supermarketPrice != null;
-        const okSrc = !this.activeSource || this.sourceLabel(it) === this.activeSource;
-        return okCat && okLetter && okSearch && okMode && okSrc;
+      const favs = this.favSet;
+      const list = this.enrichedItems.filter(e => {
+        if (this.mode === 'supermarket' && e.item.supermarketPrice == null) return false;
+        if (this.onlyFav) {
+          if (!favs.has(e.item.name)) return false;
+        } else if (this.activeCategory !== '全部' && e.item.category !== this.activeCategory) {
+          return false;
+        }
+        if (this.activeLetter && e.letter !== this.activeLetter) return false;
+        if (this.activeSource && e.sourceLabel !== this.activeSource) return false;
+        if (q && !e.searchKey.includes(q)) return false;
+        return true;
       });
-      const pinFav = this.sortMode === 'default';
-      return list.slice().sort((a, b) => {
+      const sortMode = this.sortMode;
+      const pinFav = sortMode === 'default';
+      return list.sort((a, b) => {
         if (pinFav) {
-          const fa = this.isFav(a) ? 0 : 1, fb = this.isFav(b) ? 0 : 1;
+          const fa = favs.has(a.item.name) ? 0 : 1;
+          const fb = favs.has(b.item.name) ? 0 : 1;
           if (fa !== fb) return fa - fb;
         }
-        if (this.sortMode === 'up') return this.change(b) - this.change(a);
-        if (this.sortMode === 'down') return this.change(a) - this.change(b);
-        if (this.sortMode === 'pos') {
-          // 0=实测且非平稳（可排名） 1=实测但价格平稳 2=周次不足 3=推算
-          const bucket = x => {
-            const t = this.tierName(x);
-            if (t === 'real') return this.isStable(x) ? 1 : 0;
-            return t === 'partial' ? 2 : 3;
-          };
-          const ba = bucket(a), bb = bucket(b);
-          if (ba !== bb) return ba - bb;
-          if (ba !== 0) return 0;
-          return this.pct1y(b) - this.pct1y(a);   // 贵 → 便宜
+        if (sortMode === 'up') return b.change - a.change;
+        if (sortMode === 'down') return a.change - b.change;
+        if (sortMode === 'pos') {
+          if (a.sortBucket !== b.sortBucket) return a.sortBucket - b.sortBucket;
+          if (a.sortBucket !== 0) return 0;
+          return b.pct1y - a.pct1y;   // 贵 → 便宜
         }
         return 0;
       });
     },
+    rankEligible() {
+      return this.enrichedItems.filter(e => e.tier === 'real' && !e.isReopen);
+    },
+    rankEligibleCount() {
+      return this.rankEligible.length;
+    },
     stats() {
       let up = 0, down = 0, flat = 0;
-      this.items.forEach(it => {
-        if (this.tierName(it) !== 'real') return;   // 只统计实测品种
-        if (this.isReopen(it)) return;              // 季节性上市不计
-        const c = this.change(it);
+      const list = this.rankEligible;
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i].change;
         if (c > 0.005) up++; else if (c < -0.005) down++; else flat++;
-      });
+      }
       return { up, down, flat };
     },
     rankList() {
-      return this.items
-        .filter(it => this.tierName(it) === 'real' && !this.isReopen(it))
-        .sort((a, b) => this.rankTab === 'up'
-          ? this.change(b) - this.change(a)
-          : this.change(a) - this.change(b))
+      const isUp = this.rankTab === 'up';
+      return this.rankEligible
+        .slice()
+        .sort((a, b) => (isUp ? b.change - a.change : a.change - b.change))
         .slice(0, 10);
     },
     realCount() {
-      return this.items.filter(it => this.tierName(it) === 'real').length;
+      return this.tierCounts.real;
     },
     tierCounts() {
       const m = { real: 0, partial: 0, ref: 0, mock: 0 };
-      this.items.forEach(it => { m[this.tierName(it)] += 1; });
+      const list = this.enrichedItems;
+      for (let i = 0; i < list.length; i++) m[list[i].tier] += 1;
       return m;
     },
     compareNames() {
       return this.compareList.map(i => i.name).join(' · ');
     },
     sourceStats() {
-      const m = {};
-      this.items.forEach(it => {
-        if (this.mode === 'supermarket' && it.supermarketPrice == null) return;
-        const k = this.sourceLabel(it);
-        m[k] = (m[k] || 0) + 1;
-      });
+      const m = Object.create(null);
+      const list = this.enrichedItems;
+      for (let i = 0; i < list.length; i++) {
+        const e = list[i];
+        if (this.mode === 'supermarket' && e.item.supermarketPrice == null) continue;
+        m[e.sourceLabel] = (m[e.sourceLabel] || 0) + 1;
+      }
       return Object.keys(m).map(k => ({ label: k, count: m[k] }))
         .sort((a, b) => b.count - a.count);
     },
     modeTotal() {
-      return this.items.filter(it => this.mode === 'market' || it.supermarketPrice != null).length;
+      let n = 0;
+      for (let i = 0; i < this.items.length; i++) {
+        if (this.mode === 'market' || this.items[i].supermarketPrice != null) n++;
+      }
+      return n;
     },
     chartBadge() {
       if (this.detailItems.length !== 1) return '';
@@ -813,6 +1164,7 @@ const vm = createApp({
     },
     chartCaption() {
       const list = this.detailItems;
+      if (!list.length) return '';
       if (list.length > 1) {
         return list.every(i => this.tierName(i) === 'real')
           ? '两条曲线均为官方逐周实测价，横轴为真实周日期。'
@@ -841,37 +1193,46 @@ const vm = createApp({
       if (!this.detailItems.length) return 0;
       return this.chartData(this.detailItems[0]).filter(v => v === null).length;
     },
+    compareUnitMismatch() {
+      if (this.detailItems.length !== 2) return false;
+      return this.unitLabelOf(this.detailItems[0]) !== this.unitLabelOf(this.detailItems[1]);
+    },
     compareGap() {
-      if (this.detailItems.length !== 2) return null;
+      if (this.detailItems.length !== 2 || this.compareUnitMismatch) return null;
       return this.priceOf(this.detailItems[0]) - this.priceOf(this.detailItems[1]);
     }
   },
-  watch: {
-    activeCategory() { /* 切分类时保留首字母筛选，符合“在分类内定位” */ }
-  },
   mounted() {
-    try { this.favorites = JSON.parse(localStorage.getItem(FAV_KEY)) || []; }
-    catch (e) { this.favorites = []; }
+    try {
+      const saved = JSON.parse(localStorage.getItem(FAV_KEY));
+      this.favorites = Array.isArray(saved) ? saved.filter(x => typeof x === 'string') : [];
+    } catch (e) {
+      this.favorites = [];
+    }
 
     this._onResize = () => {
       if (chartInstance) chartInstance.resize();
     };
     window.addEventListener('resize', this._onResize);
 
-    // Esc 关闭弹窗（桌面）
+    // 快捷键：Esc 关弹窗或清搜索，/ 聚焦搜索框（桌面）
     this._onKey = e => {
-      if (e.key !== 'Escape') return;
-      if (this.detailVisible) this.closeDetail();
-      else if (this.rankVisible) this.rankVisible = false;
+      if (e.key === 'Escape') {
+        if (this.detailVisible) this.closeDetail();
+        else if (this.rankVisible) this.closeRank();
+        else if (this.searchQuery) this.searchQuery = '';
+        return;
+      }
+      if (e.key === '/' && !this.detailVisible && !this.rankVisible) {
+        const tag = (document.activeElement && document.activeElement.tagName) || '';
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+          e.preventDefault();
+          const inp = this.$refs.searchInput;
+          if (inp) inp.focus();
+        }
+      }
     };
     window.addEventListener('keydown', this._onKey);
-
-    const started = Date.now();
-    const MIN_SKELETON = 450;
-    const done = () => {
-      const wait = Math.max(0, MIN_SKELETON - (Date.now() - started));
-      setTimeout(() => { this.loading = false; }, wait);
-    };
 
     fetch('data.json')
       .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
@@ -880,193 +1241,116 @@ const vm = createApp({
           this.items = data;
           this.dataSource = 'real';
         }
-        done();
+        this.loading = false;
       })
       .catch(err => {
         // 读不到真实数据就明说，不能让人以为价格就长这样
         this.loadError = true;
         try { console.warn('[cailanzi] data.json 加载失败：', err && err.message); } catch (e) {}
-        done();
+        this.loading = false;
       });
   },
+  beforeUnmount() {
+    window.removeEventListener('resize', this._onResize);
+    window.removeEventListener('keydown', this._onKey);
+    clearTimeout(this.pressTimer);
+    clearTimeout(this.toastTimer);
+    this.disposeChart();
+    document.body.style.overflow = '';
+  },
   methods: {
+    /* ---------- 预计算查询（兼容外部与弹窗调用） ---------- */
+    entryOf(it) {
+      return this.entryByItem.get(it) || enrichItem(it);
+    },
+    formatSignedPct,
+
+    setMode(next) {
+      this.mode = next;
+      // 切到商超比价时若当前选中的来源在商超模式无数据，自动复位来源筛选
+      if (this.activeSource && !this.sourceStats.some(s => s.label === this.activeSource)) {
+        this.activeSource = '';
+      }
+    },
+
     /* ---------- 价格与单位 ---------- */
-    /* 本地零售是元/500g，全国参考/新发地是元/公斤（批发口径），
-       单位跟着数据走，绝不在前端假设「都是 500g」 */
-    unitLabelOf(it) {
-      if (!it) return '元/500g';
-      return it.unitLabel || (it.unit === 'kg' ? '元/公斤' : '元/500g');
-    },
-    unitShort(it) {
-      return it && it.unit === 'kg' ? '/公斤' : '/500g';
-    },
+    unitLabelOf(it) { return this.entryOf(it).unitLabel; },
+    unitShort(it) { return this.entryOf(it).unitShort; },
     priceOf(it) {
       const v = this.mode === 'market' ? it.currentPrice : it.supermarketPrice;
       return Number(v) || 0;
     },
-    priceDiff(it) {
-      return (Number(it.supermarketPrice) || 0) - (Number(it.currentPrice) || 0);
-    },
-    hasSuper(it) { return it && it.supermarketPrice != null && it.storeName; },
-    isCheapestStore(it) { return !!(it && it.storeName && it.storeName.includes('中百')); },
+    priceDiff(it) { return this.entryOf(it).priceDiff; },
+    hasSuper(it) { return !!(it && it.supermarketPrice != null && it.storeName); },
+    isCheapestStore(it) { return this.entryOf(it).isCheapestStore; },
 
     /* ---------- 数据可信度分级：real / partial / ref / mock ---------- */
-    /* 有效周数：数组里真实有报价的点。null 是断档占位，不算样本 */
-    validWeeks(it) {
-      return (it && it.history || []).filter(v => !isGap(v)).length;
-    },
-    tierName(it) {
-      if (!it) return 'ref';
-      if (it.historyKind === 'random') return 'mock';         // 管道若标了随机生成，直接降级
-      if (it.historyReal !== true) return 'ref';              // 推算
-      const n = (it.history || []).length;
-      // 数据层现在用 null 明确标出断档（如元旦当天政府不报价）。
-      // 零星缺几周不影响百分位与周环比的可信度——周环比只用最近两个有效值，
-      // 只有缺失超过 4 周（样本明显不足）才降级，避免「缺 1 周就全盘否定」。
-      if (n - this.validWeeks(it) > 4) return 'partial';
-      return 'real';
-    },
-    tierText(it) {
-      const t = this.tierName(it);
-      if (t === 'partial') return `实测${this.validWeeks(it)}周`;
-      if (t === 'mock') return '模拟';
-      if (t === 'ref') return '推算';
-      return '实测';
-    },
-    tierClass(it) {
-      const t = this.tierName(it);
-      return t === 'real' ? 'card-real' : t === 'ref' ? 'card-ref' : t === 'partial' ? 'card-partial' : 'card-mock';
-    },
-    noPosReason(it) {
-      const t = this.tierName(it);
-      if (t === 'partial') return `仅 ${this.validWeeks(it)} 周实测，不作位置判断`;
-      if (t === 'mock') return '模拟数据，不作位置判断';
-      return '无逐周实测价，按分类指数推算';
-    },
+    validWeeks(it) { return this.entryOf(it).validWeeks; },
+    tierName(it) { return this.entryOf(it).tier; },
+    tierText(it) { return this.entryOf(it).tierText; },
+    tierClass(it) { return this.entryOf(it).tierClass; },
+    noPosReason(it) { return this.entryOf(it).noPosReason; },
 
     /* ---------- 涨跌 ---------- */
-    change(it) {
-      const h = (it.history || []).filter(v => !isGap(v));
-      if (h.length < 2) return 0;
-      const prev = h[h.length - 2], cur = h[h.length - 1];
-      return prev ? (cur - prev) / prev * 100 : 0;
-    },
-    deltaText(it) {
-      if (this.isReopen(it)) return '季节性上市';
-      if (this.tierName(it) === 'partial') return '—';
-      if (this.tierName(it) === 'mock') return '—';
-      const c = this.change(it);
-      if (Math.abs(c) < 0.005) return '持平';
-      return (c > 0 ? '+' : '−') + Math.abs(c).toFixed(2) + '%';
-    },
+    change(it) { return this.entryOf(it).change; },
+    deltaText(it) { return this.entryOf(it).deltaText; },
     deltaCaption(it) {
-      if (this.isReopen(it)) return '停报后重新上市，不计周环比';
-      const t = this.tierName(it);
-      if (t === 'partial') return `仅 ${this.validWeeks(it)} 周实测，无实测前值`;
-      if (t === 'mock') return '模拟数据，无实测前值';
-      if (t === 'ref') return this.mode === 'supermarket' ? '推算周环比（市场价）' : '推算周环比';
-      return this.mode === 'supermarket' ? '市场价周环比' : '周环比';
+      const e = this.entryOf(it);
+      return this.mode === 'supermarket' ? e.deltaCaptionSuper : e.deltaCaptionMarket;
     },
-    deltaClass(it) {
-      if (this.isReopen(it)) return 'd-flat';
-      const t = this.tierName(it);
-      if (t === 'partial' || t === 'mock') return 'd-unknown';
-      if (t === 'ref') return 'd-ref';
-      const c = this.change(it);
-      if (c > 0.005) return 'd-up';
-      if (c < -0.005) return 'd-down';
-      return 'd-flat';
-    },
+    deltaClass(it) { return this.entryOf(it).deltaClass; },
 
     /* ---------- 迷你走势 ---------- */
-    /* 季节性停报：prevObsAge 表示上次观测在 N 周前，中间 N-1 周视为无观测，
-       一律留空，不拿补位值连成一条假线 */
-    prevGapWeeks(it) {
-      return this.isReopen(it) ? Math.max(0, (it.prevObsAge || 0) - 1) : 0;
-    },
-    seriesOf(it) {
-      const h = (it.history || []).map(v => (isGap(v) ? null : Number(v)));
-      const g = this.prevGapWeeks(it);
-      if (g > 0 && h.length > g) {
-        for (let i = h.length - 1 - g; i < h.length - 1; i++) h[i] = null;
-      }
-      return h;
-    },
-    sparkSegs(it) { return sparkSegments(this.seriesOf(it)); },
-    sparkColor(it) {
-      if (this.tierName(it) !== 'real') return '#f0b429';
-      const c = this.change(it);
-      return c > 0.005 ? '#f87171' : c < -0.005 ? '#34d399' : '#64748b';
-    },
-    sparkArea(it) {
-      const segs = sparkSegments(this.seriesOf(it));
-      if (segs.length !== 1) return '';       // 有断档就不画面积，避免视觉上补线
-      const pts = segs[0].split(' ').map(s => s.split(','));
-      const firstX = pts[0][0], lastX = pts[pts.length - 1][0];
-      return [[firstX, 34], ...pts, [lastX, 34]].map(p => p.join(',')).join(' ');
-    },
+    seriesOf(it) { return this.entryOf(it).series; },
+    sparkSegs(it) { return this.entryOf(it).sparkSegs; },
+    sparkColor(it) { return this.entryOf(it).sparkColor; },
+    sparkArea(it) { return this.entryOf(it).sparkArea; },
 
     /* ---------- 位置百分位（只给实测） ---------- */
     percentile(it, weeks) {
-      const h = (it.history || []).filter(v => !isGap(v)).slice(-weeks);
-      if (!h.length) return 0;
-      const cur = h[h.length - 1];
-      const below = h.filter(v => v <= cur).length;
-      return Math.min(100, Math.round(below / h.length * 100));
+      const e = this.entryOf(it);
+      if (weeks === 13) return e.pct3;
+      if (weeks === 52) return e.pct1y;
+      return calcPercentile((it.history || []).filter(v => !isGap(v)).map(Number), weeks);
     },
-    pct3(it) { return this.percentile(it, 13); },
-    pct1y(it) { return this.percentile(it, 52); },
+    pct3(it) { return this.entryOf(it).pct3; },
+    pct1y(it) { return this.entryOf(it).pct1y; },
     rangeText(it, weeks) {
-      const h = (it.history || []).filter(v => !isGap(v)).slice(-weeks);
-      if (!h.length) return '';
-      return `当前 ${h[h.length - 1].toFixed(2)} · 区间 ${Math.min(...h).toFixed(2)}~${Math.max(...h).toFixed(2)}`;
+      const e = this.entryOf(it);
+      if (weeks === 13) return e.range13;
+      if (weeks === 52) return e.range52;
+      return calcRangeText((it.history || []).filter(v => !isGap(v)).map(Number), weeks);
     },
-    posTextClass(p) { return p >= 70 ? 'p-high' : p <= 30 ? 'p-low' : 'p-mid'; },
-    posBarClass(p) { return p >= 70 ? 'bar-high' : p <= 30 ? 'bar-low' : 'bar-mid'; },
+    posTextClass(p) { return posTextClassOf(p); },
+    posBarClass(p) { return posBarClassOf(p); },
 
     /* ---------- 数据来源 ---------- */
-    sourceKey(it) {
-      const s = it.source || '';
-      if (s.includes('发改委')) return 'fgj';
-      if (s.includes('农业农村')) return 'agri';
-      if (s.includes('商务局')) return 'com';
-      if (s.includes('新发地')) return 'xfd';
-      if (s.includes('省')) return 'prov';
-      if (s.includes('全国')) return 'nat';
-      return 'mock';
-    },
-    sourceLabel(it) {
-      const map = { fgj: '发改委·每日', agri: '农业局·批发', com: '商务局·周报',
-                    xfd: '新发地·批发', prov: '省级·参考', nat: '全国·参考', mock: '演示' };
-      return map[this.sourceKey(it)];
-    },
-    sourceClass(it) {
-      return 'src-' + this.sourceKey(it);
-    },
+    sourceKey(it) { return this.entryOf(it).sourceKey; },
+    sourceLabel(it) { return this.entryOf(it).sourceLabel; },
+    sourceClass(it) { return this.entryOf(it).sourceClass; },
 
     /* 52 周波动 <1.5% 视为平稳，百分位无参考意义 */
-    isStable(it) {
-      const h = (it.history || []).filter(v => !isGap(v));
-      if (h.length < 8) return false;
-      const avg = h.reduce((s, v) => s + v, 0) / h.length;
-      if (!avg) return false;
-      return (Math.max(...h) - Math.min(...h)) / avg < 0.015;
-    },
-
+    isStable(it) { return this.entryOf(it).isStable; },
     /* 季节性品种整月停报后重新上市，不计周环比 */
-    isReopen(it) { return !!(it.prevObsAge && it.prevObsAge > 4); },
+    isReopen(it) { return this.entryOf(it).isReopen; },
 
     /* ---------- 收藏（按名称存，id 每天会变） ---------- */
-    isFav(it) { return !!it && this.favorites.includes(it.name); },
+    isFav(it) { return !!it && this.favSet.has(it.name); },
     toggleFav(it) {
       if (!it) return;
       const i = this.favorites.indexOf(it.name);
-      if (i > -1) { this.favorites.splice(i, 1); this.showToast('已取消收藏'); }
-      else { this.favorites.push(it.name); this.showToast('已收藏'); }
-      localStorage.setItem(FAV_KEY, JSON.stringify(this.favorites));
+      if (i > -1) {
+        this.favorites.splice(i, 1);
+        if (!this.favorites.length) this.onlyFav = false;
+        this.showToast('已取消收藏');
+      } else {
+        this.favorites.push(it.name);
+        this.showToast('已收藏');
+      }
+      try { localStorage.setItem(FAV_KEY, JSON.stringify(this.favorites)); } catch (e) {}
     },
 
-    /* ---------- 长按对比 ---------- */
+    /* ---------- 对比（支持按钮直点与长按手势） ---------- */
     pressStart(it) {
       this.longPressed = false;
       clearTimeout(this.pressTimer);
@@ -1076,8 +1360,9 @@ const vm = createApp({
       }, 520);
     },
     pressEnd() { clearTimeout(this.pressTimer); },
-    isComparing(it) { return this.compareList.some(x => x.name === it.name); },
+    isComparing(it) { return !!it && this.compareNameSet.has(it.name); },
     toggleCompare(it) {
+      if (!it) return;
       const i = this.compareList.findIndex(x => x.name === it.name);
       if (i > -1) { this.compareList.splice(i, 1); this.showToast('已移出对比'); return; }
       if (this.compareList.length >= 2) { this.showToast('最多对比 2 个品种'); return; }
@@ -1087,8 +1372,15 @@ const vm = createApp({
         this.compareList = [];
         this.openDetail(pair);
       } else {
-        this.showToast('已加入对比，再长按一个品种');
+        this.showToast('已加入对比，再选一个品种即可对比');
       }
+    },
+    addCompareFromDetail(it) {
+      if (!it) return;
+      const wasComparing = this.isComparing(it);
+      const willOpenPair = !wasComparing && this.compareList.length === 1;
+      this.toggleCompare(it);
+      if (!wasComparing && !willOpenPair) this.closeDetail();
     },
     clearCompare() { this.compareList = []; },
 
@@ -1101,19 +1393,38 @@ const vm = createApp({
       this.activeCategory = '全部';
       this.activeLetter = '';
       this.activeSource = '';
+      this.onlyFav = false;
       this.sortMode = 'default';
     },
 
-    /* ---------- 详情弹窗 ---------- */
+    /* ---------- 弹窗滚动锁 ---------- */
+    syncScrollLock() {
+      const locked = this.detailVisible || this.rankVisible;
+      document.body.style.overflow = locked ? 'hidden' : '';
+    },
+    openRank() {
+      this.rankVisible = true;
+      this.syncScrollLock();
+    },
+    closeRank() {
+      this.rankVisible = false;
+      this.syncScrollLock();
+    },
+
+    /* ---------- 详情弹窗与图表 ---------- */
     openDetail(list) {
       this.detailItems = list.filter(Boolean);
       this.detailVisible = true;
-      if (window.innerWidth < 768) document.body.style.overflow = 'hidden';   // 手机端锁背景滚动
-      this.$nextTick(() => setTimeout(() => this.renderChart(), 60));
+      this.syncScrollLock();
+      this.$nextTick(() => setTimeout(() => this.renderChart(), 50));
     },
     closeDetail() {
       this.detailVisible = false;
-      document.body.style.overflow = '';
+      this.syncScrollLock();
+      this.disposeChart();
+    },
+    disposeChart() {
+      if (chartResizeObserver) { chartResizeObserver.disconnect(); chartResizeObserver = null; }
       if (chartInstance) { chartInstance.dispose(); chartInstance = null; }
     },
 
@@ -1139,7 +1450,7 @@ const vm = createApp({
     renderChart() {
       const el = this.$refs.chartEl;
       if (!el || !this.detailItems.length) return;
-      if (chartInstance) { chartInstance.dispose(); chartInstance = null; }
+      this.disposeChart();
       const inst = echarts.init(el, null, { renderer: 'canvas' });
       chartInstance = inst;
 
@@ -1148,6 +1459,8 @@ const vm = createApp({
       const palette = ['#34d399', '#60a5fa'];
       const axis = this.axisInfo(list[0]);
       const labels = axis.labels;
+      const unitByName = Object.create(null);
+      list.forEach(it => { unitByName[it.name] = this.unitShort(it); });
 
       const series = list.map((it, i) => {
         const real = this.tierName(it) === 'real';
@@ -1190,7 +1503,7 @@ const vm = createApp({
 
       inst.setOption({
         backgroundColor: 'transparent',
-        animationDuration: 420,
+        animationDuration: 360,
         grid: { left: 44, right: 16, top: 26, bottom: 30 },
         tooltip: {
           trigger: 'axis',
@@ -1205,13 +1518,17 @@ const vm = createApp({
             if (!ps || !ps.length) return '';
             const idx = ps[0].dataIndex;
             let html = '<div style="font-size:10px;color:#7b8ca6;margin-bottom:3px">'
-              + (axis.dated ? labels[idx] : `第 ${idx + 1} 周`) + '</div>';
+              + escHtml(axis.dated ? labels[idx] : `第 ${idx + 1} 周`) + '</div>';
             ps.forEach(p => {
+              const safeName = escHtml(p.seriesName);
+              const u = unitByName[p.seriesName] || '';
               if (p.value === null || p.value === undefined) {
-                html += `<div style="margin-top:2px;color:#55688a">${p.marker}${p.seriesName} 无数据</div>`;
+                html += `<div style="margin-top:2px;color:#55688a">${p.marker}${safeName} 无数据</div>`;
               } else {
-                html += `<div style="margin-top:2px">${p.marker}${p.seriesName}
-                  <b style="margin-left:8px">¥${Number(p.value).toFixed(2)}</b></div>`;
+                html += `<div style="margin-top:2px">${p.marker}${safeName}
+                  <b style="margin-left:8px;font-variant-numeric:tabular-nums">¥${Number(p.value).toFixed(2)}</b>`
+                  + (list.length > 1 ? `<span style="color:#7b8ca6;font-size:10px;margin-left:3px">${escHtml(u)}</span>` : '')
+                  + '</div>';
               }
             });
             return html;
@@ -1238,6 +1555,13 @@ const vm = createApp({
         series
       });
       inst.resize();
+
+      if (typeof ResizeObserver !== 'undefined') {
+        chartResizeObserver = new ResizeObserver(() => {
+          if (chartInstance) chartInstance.resize();
+        });
+        chartResizeObserver.observe(el);
+      }
     },
 
     /* ---------- 其它 ---------- */

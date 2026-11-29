@@ -64,6 +64,7 @@ NYNCJ_SOURCES = []
 SW_SOURCE = None
 FGJ_CATEGORY = {}
 NAME_ALIAS = {}
+_REV_ALIAS = {}
 SUPER_EXTRA = {}
 
 HEADERS = {
@@ -93,7 +94,7 @@ def configure(city_id=None):
     """
     global CITY, FGJ_API, FGJ_REFERER, LOCAL_SOURCE_NAME, AREA_CODE
     global NYNCJ_BASE, SW_BASE, NYNCJ_SOURCES, SW_SOURCE, FGJ_CATEGORY, NAME_ALIAS
-    global SUPER_EXTRA
+    global _REV_ALIAS, SUPER_EXTRA
 
     CITY = load_city(city_id)
     fgj = CITY.get("fgj") or {}
@@ -107,6 +108,7 @@ def configure(city_id=None):
     SW_SOURCE = CITY.get("sw_source")
     FGJ_CATEGORY = CITY.get("category_map") or {}
     NAME_ALIAS = CITY.get("name_alias") or {}
+    _REV_ALIAS = {v: k for k, v in NAME_ALIAS.items()}
     SUPER_EXTRA = CITY.get("super_extra") or {}
     return CITY
 
@@ -1106,7 +1108,9 @@ def full_fetch():
 
 
 def rev_alias():
-    """前端显示名 -> 原始名的反查表。名字归一随城市配置变，所以每次现算。"""
+    """前端显示名 -> 原始名的反查表。名字归一随城市配置变，由 configure() 同步更新。"""
+    if len(_REV_ALIAS) == len(NAME_ALIAS):
+        return _REV_ALIAS
     return {v: k for k, v in NAME_ALIAS.items()}
 
 
@@ -1171,8 +1175,19 @@ def save_items(items, tag=""):
 
     finalize_history(items)
 
-    with open(DATA_FILE, "w", encoding="utf-8") as f:
-        json.dump(items, f, ensure_ascii=False, indent=2)
+    # 原子落盘：先写临时文件再替换，避免中途异常破坏已有 data.json
+    tmp_file = DATA_FILE + ".tmp"
+    try:
+        with open(tmp_file, "w", encoding="utf-8") as f:
+            json.dump(items, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_file, DATA_FILE)
+    except Exception:
+        try:
+            if os.path.exists(tmp_file):
+                os.remove(tmp_file)
+        except OSError:
+            pass
+        raise
 
     stats = {}
     for it in items:
@@ -1224,7 +1239,8 @@ def append_price(it, price, date_str, gap_weeks=1):
         print(f"  [skip] {it.get('name')} 数据日 {date_str} 早于现有 {prev_date}，不回溯覆盖")
         return False
 
-    if it.get("updated") == date_str:
+    same_day = it.get("updated") == date_str
+    if same_day:
         h[-1] = price                      # 同日重跑：覆盖，不追加
     else:
         # 长度对齐用 None 补，绝不拿最早一周的旧价向前填充
@@ -1245,8 +1261,9 @@ def append_price(it, price, date_str, gap_weeks=1):
         it["historyKind"] = "real"
         # 上一周真实有报价的值（跳过停报周留下的 None）
         it["prevObs"] = next((v for v in reversed(h[:-1]) if v is not None), None)
-        it["prevObsAge"] = gap_weeks
-        it["obsWeeks"] = min(WEEKS, (it.get("obsWeeks") or 0) + 1)
+        if not same_day:
+            it["prevObsAge"] = gap_weeks
+        it["obsWeeks"] = sum(1 for v in h if v is not None)
     return True
 
 
@@ -1282,6 +1299,9 @@ def daily_update():
 
     with open(DATA_FILE, encoding="utf-8") as f:
         items = json.load(f)
+    if not items:
+        print(f"[warn] {DATA_FILE} 为空，自动转为全量抓取 ...")
+        return full_fetch()
     print(f"[增量] 读入 {len(items)} 个品种（现有历史 {len(items[0].get('history') or [])} 周）")
 
     # 按数据源分开索引，绝不能混：农业局的「花菜」是批发价 1.5，
@@ -1296,10 +1316,12 @@ def daily_update():
     print("[抓取] 发改委 · 今日 ...")
     latest = None
     today = None
+    fgj_ok = False
     # 先花 8 秒探一下。境外机器连发改委裸 IP 必超时，探不通就整段跳过，
     # 否则要白等 3 次重试 × 15 秒。
     try:
         if fgj_reachable():
+            fgj_ok = True
             latest = fgj_latest_date()
             today = fgj_daily(latest) if latest else None
         else:
@@ -1340,44 +1362,47 @@ def daily_update():
     # 与 full 模式同一口径：两店比价取最低，storeName 记该店，价格相同中百优先。
     # 必须在本轮抓到的数据里重算，不能拿上一轮的旧商超价参与比较，
     # 否则昨天那家店的最低价会挡住今天的真实报价。
-    try:
-        store_prices = []
-        super_snapshot = None
-        for p in fgj_supermarkets()[:2]:
-            prices, snap = fgj_point_snapshot(p["id"], latest)
-            store_prices.append({"name": p["name"], "prices": prices})
-            super_snapshot = snap or super_snapshot
-            print(f"  商超 {p['name']}: {len(prices)} 个品种")
-        if super_snapshot and super_snapshot != latest:
-            print(f"  [note] 商超快照日 {super_snapshot}（接口忽略 date 参数，只能取当前快照）")
+    if not fgj_ok:
+        print("  [warn] 发改委不可达，跳过商超快照（保留上次商超价）")
+    else:
+        try:
+            store_prices = []
+            super_snapshot = None
+            for p in fgj_supermarkets()[:2]:
+                prices, snap = fgj_point_snapshot(p["id"], latest)
+                store_prices.append({"name": p["name"], "prices": prices})
+                super_snapshot = snap or super_snapshot
+                print(f"  商超 {p['name']}: {len(prices)} 个品种")
+            if super_snapshot and super_snapshot != latest:
+                print(f"  [note] 商超快照日 {super_snapshot}（接口忽略 date 参数，只能取当前快照）")
 
-        for raw_name, it in index_fgj.items():
-            sp, store = pick_cheapest_supermarket(store_prices, raw_name)
-            if sp is not None:
-                it["supermarketPrice"] = sp
-                it["storeName"] = store
+            for raw_name, it in index_fgj.items():
+                sp, store = pick_cheapest_supermarket(store_prices, raw_name)
+                if sp is not None:
+                    it["supermarketPrice"] = sp
+                    it["storeName"] = store
 
-        # 商超独有品种（猪五花肉）走独立陈旧闸门：它是周更快照，不能按日更的 3 天算
-        extras = fgj_supermarket_extras(store_prices)
-        if extras:
-            fresh, _age = stale_check(SUPER_EXTRA.get("source") or "商超快照",
-                                      super_snapshot, SUPER_SNAPSHOT_STALE_DAYS)
-            n = 0
-            if fresh:
-                for ex in extras:
-                    it = index_supp.get(ex["name"])
-                    if not it:
-                        print(f"  [提示] 商超快照有新品种「{ex['name']}」，需 --mode=full 建条目")
-                        continue
-                    gap = weeks_since(it.get("updated") or "")
-                    if append_price(it, ex["price"], super_snapshot, gap_weeks=max(1, gap)):
-                        it["supermarketPrice"] = ex["price"]
-                        it["storeName"] = ex["store"]
-                        n += 1
-                updated += n
-            print(f"  商超快照补充 {n} 种（{len(extras)} 种候选，数据日 {super_snapshot}）")
-    except Exception as e:
-        print(f"  [error] 商超价: {type(e).__name__}")
+            # 商超独有品种（猪五花肉）走独立陈旧闸门：它是周更快照，不能按日更的 3 天算
+            extras = fgj_supermarket_extras(store_prices)
+            if extras:
+                fresh, _age = stale_check(SUPER_EXTRA.get("source") or "商超快照",
+                                          super_snapshot, SUPER_SNAPSHOT_STALE_DAYS)
+                n = 0
+                if fresh:
+                    for ex in extras:
+                        it = index_supp.get(ex["name"])
+                        if not it:
+                            print(f"  [提示] 商超快照有新品种「{ex['name']}」，需 --mode=full 建条目")
+                            continue
+                        gap = weeks_since(it.get("updated") or "")
+                        if append_price(it, ex["price"], super_snapshot, gap_weeks=max(1, gap)):
+                            it["supermarketPrice"] = ex["price"]
+                            it["storeName"] = ex["store"]
+                            n += 1
+                    updated += n
+                print(f"  商超快照补充 {n} 种（{len(extras)} 种候选，数据日 {super_snapshot}）")
+        except Exception as e:
+            print(f"  [error] 商超价: {type(e).__name__}")
 
     # -------- 2. 农业局批发价（3 个栏目 × 最新 1 篇）--------
     # 数据日必须用文章自己的日期（形如 t20261026_...），不能借用发改委的 latest：

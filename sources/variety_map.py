@@ -72,15 +72,20 @@ RULES = [
 
 # 品类顺序（决定 data.json 里的排列先后）
 ORDER = ["apple", "banana", "watermelon", "citrus"]
+_RULE_BY_KEY = {rule["key"]: rule for rule in RULES}
 
 
 def _norm(name):
     """去掉全角/半角括号里的规格补充，避免 (K9)、(纸箱) 干扰匹配。"""
     s = (name or "").strip()
     for l, r in (("（", "）"), ("(", ")")):
-        while l in s and r in s[l.index(l):]:
-            a = s.index(l)
-            b = s.index(r, a)
+        while True:
+            a = s.find(l)
+            if a < 0:
+                break
+            b = s.find(r, a + 1)
+            if b < 0:
+                break
             s = s[:a] + s[b + 1:]
     return s
 
@@ -106,14 +111,10 @@ def classify(name):
 
 
 def display_of(key):
-    for rule in RULES:
-        if rule["key"] == key:
-            return rule["display"]
-    return key
+    rule = _RULE_BY_KEY.get(key)
+    return rule["display"] if rule else key
 
 
 def category_of(key):
-    for rule in RULES:
-        if rule["key"] == key:
-            return rule["category"]
-    return "水果"
+    rule = _RULE_BY_KEY.get(key)
+    return rule["category"] if rule else "水果"

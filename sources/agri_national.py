@@ -30,6 +30,8 @@
 """
 
 import re
+import threading
+from datetime import datetime, timedelta
 
 import requests
 from bs4 import BeautifulSoup
@@ -69,6 +71,25 @@ _UA_HEADERS = {
     "Referer": BASE + "/",
 }
 
+_local = threading.local()
+_RE_NUM = re.compile(r"-?\d+(?:\.\d+)?")
+_RE_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_RE_WS = re.compile(r"\s+")
+_RE_AVG = re.compile(r"(\d+)种(?:蔬菜|水果)平均价格为\s*([\d.]+)\s*元/公斤")
+_RE_AVG_FALLBACK = re.compile(r"平均价格为\s*([\d.]+)\s*元/公斤")
+_RE_ITEM = re.compile(r"([\u4e00-\u9fa5]{2,5}?)(?:平均价格为)?\s*([\d.]+)\s*元/公斤")
+_RE_SEG_SPLIT = re.compile(r"[；;。]")
+
+
+def _sess():
+    """每个线程复用独立 Session，减少重复握手开销。"""
+    s = getattr(_local, "s", None)
+    if s is None:
+        s = requests.Session()
+        s.headers.update(_UA_HEADERS)
+        _local.s = s
+    return s
+
 
 def _post(path, body=None, params=None, timeout=TIMEOUT, retries=RETRY):
     """
@@ -82,8 +103,8 @@ def _post(path, body=None, params=None, timeout=TIMEOUT, retries=RETRY):
     last = None
     for i in range(retries + 1):
         try:
-            r = requests.post(BASE + path, params=params or {}, json=body or {},
-                              headers=_UA_HEADERS, timeout=timeout)
+            r = _sess().post(BASE + path, params=params or {}, json=body or {},
+                             timeout=timeout)
             j = r.json()
             if j.get("code") != 200:
                 raise RuntimeError("接口返回 code=%s %s" % (j.get("code"), j.get("message")))
@@ -98,7 +119,7 @@ def _post(path, body=None, params=None, timeout=TIMEOUT, retries=RETRY):
 # ---------------------------------------------------------------- 周报
 
 def _num(s):
-    m = re.search(r"-?\d+(?:\.\d+)?", (s or "").replace(",", ""))
+    m = _RE_NUM.search((s or "").replace(",", ""))
     return float(m.group()) if m else None
 
 
@@ -128,7 +149,7 @@ def parse_fruit_table(html):
             # 表头第二行是「单位（元/公斤） | （%）」，只有 2 格，跳过
             if len(cells) <= max(i_name, i_cur):
                 continue
-            name = re.sub(r"\s+", "", cells[i_name])
+            name = _RE_WS.sub("", cells[i_name])
             if name not in WEEKLY_FRUITS:
                 continue
             v = _num(cells[i_cur])
@@ -153,7 +174,7 @@ def fetch_weekly_rows(page_size=300):
     out = []
     for r in rows:
         d = (r.get("weeklyTime") or "")[:10]
-        if not re.match(r"^\d{4}-\d{2}-\d{2}$", d):
+        if not _RE_DATE.match(d):
             continue
         out.append({"date": d, "content": r.get("content") or ""})
     out.sort(key=lambda x: x["date"], reverse=True)
@@ -161,9 +182,6 @@ def fetch_weekly_rows(page_size=300):
 
 
 # ---------------------------------------------------------------- 日报
-
-_RE_AVG = r"(\d+)种(?:蔬菜|水果)平均价格为\s*([\d.]+)\s*元/公斤"
-_RE_ITEM = r"([\u4e00-\u9fa5]{2,5}?)(?:平均价格为)?\s*([\d.]+)\s*元/公斤"
 
 
 def parse_daily_row(row):
@@ -178,10 +196,9 @@ def parse_daily_row(row):
     for field, key in (("vegetablesConclusion", "vegetables"),
                        ("fruitsConclusion", "fruits")):
         txt = row.get(field) or ""
-        m = re.search(_RE_AVG, txt) or re.search(r"平均价格为\s*([\d.]+)\s*元/公斤", txt)
+        m = _RE_AVG.search(txt) or _RE_AVG_FALLBACK.search(txt)
         if m:
-            groups = m.groups()
-            val = groups[-1]
+            val = m.groups()[-1]
             try:
                 out[key]["均价"] = round(float(val), 2)
             except (TypeError, ValueError):
@@ -191,8 +208,8 @@ def parse_daily_row(row):
         txt = row.get(field) or ""
         if "元/公斤" not in txt:
             continue
-        for seg in re.split(r"[；;。]", txt):
-            m = re.search(_RE_ITEM, seg)
+        for seg in _RE_SEG_SPLIT.split(txt):
+            m = _RE_ITEM.search(seg)
             if not m:
                 continue
             name, val = m.group(1), m.group(2)
@@ -218,7 +235,7 @@ def fetch_daily_rows(days=430):
     out = []
     for r in rows:
         d = (r.get("daylyDate") or "")[:10]
-        if not re.match(r"^\d{4}-\d{2}-\d{2}$", d):
+        if not _RE_DATE.match(d):
             continue
         out.append({"date": d, "values": parse_daily_row(r)})
     out.sort(key=lambda x: x["date"])
@@ -229,7 +246,6 @@ def fetch_daily_rows(days=430):
 
 def _grid(last_date, weeks):
     """以最后发布日期为锚，往前取 weeks 个 7 天间隔的日期（升序）。"""
-    from datetime import datetime, timedelta
     d0 = datetime.strptime(last_date, "%Y-%m-%d")
     return [(d0 - timedelta(weeks=i)).strftime("%Y-%m-%d") for i in range(weeks - 1, -1, -1)]
 
@@ -241,14 +257,14 @@ def _pick(points, target, tol_days=3):
     官方周报/日报在节假日会停更，宁可在图上留一个断口，也不把上周的价格
     搬到本周来充当「本周数据」。
     """
-    from datetime import datetime
     if not points:
         return None
     t0 = datetime.strptime(target, "%Y-%m-%d")
     best, best_gap = None, None
     for d, v in points:
         try:
-            gap = abs((datetime.strptime(d, "%Y-%m-%d") - t0).days)
+            dt = d if isinstance(d, datetime) else datetime.strptime(d, "%Y-%m-%d")
+            gap = abs((dt - t0).days)
         except Exception:
             continue
         if gap <= tol_days and (best_gap is None or gap < best_gap):
@@ -258,11 +274,10 @@ def _pick(points, target, tol_days=3):
 
 def _covered(parsed_dates, dates, tol=3):
     """网格里每一天是否都能在 ±tol 天内找到一期已解析的周报。"""
-    from datetime import datetime
+    parsed_dt = [datetime.strptime(p, "%Y-%m-%d") for p in parsed_dates]
     for d in dates:
         t = datetime.strptime(d, "%Y-%m-%d")
-        if not any(abs((datetime.strptime(p, "%Y-%m-%d") - t).days) <= tol
-                   for p in parsed_dates):
+        if not any(abs((p - t).days) <= tol for p in parsed_dt):
             return False
     return True
 

@@ -200,5 +200,59 @@ class TestCity(unittest.TestCase):
             make_city(id="x")
 
 
+# ---------------------------------------------------------------- 回归保护（离线）
+
+class TestFetchLogic(unittest.TestCase):
+    def test_variety_norm_malformed_brackets(self):
+        # 逆序或未闭合括号不能抛 ValueError
+        self.assertEqual(variety_map.classify("）富士（纸箱"), "apple")
+        self.assertEqual(variety_map.classify(")富士("), "apple")
+        self.assertIsNone(variety_map.classify("（未闭合"))
+
+    def test_pick_cheapest_supermarket_tie_prefers_zhongbai(self):
+        import fetch_data
+        stores = [
+            {"name": "沃尔玛江汉路店", "prices": {"鸡蛋": 4.20, "丝瓜": 5.00}},
+            {"name": "中百仓储关山店", "prices": {"鸡蛋": 4.20, "丝瓜": 5.50}},
+        ]
+        price, store = fetch_data.pick_cheapest_supermarket(stores, "鸡蛋")
+        self.assertEqual((price, store), (4.20, "中百仓储关山店"))
+        price2, store2 = fetch_data.pick_cheapest_supermarket(stores, "丝瓜")
+        self.assertEqual((price2, store2), (5.00, "沃尔玛江汉路店"))
+
+    def test_price_sane(self):
+        import fetch_data
+        self.assertTrue(fetch_data.price_sane(10.0, 12.0, 1))
+        self.assertFalse(fetch_data.price_sane(10.0, 25.0, 1))   # 超 +120%
+        self.assertFalse(fetch_data.price_sane(10.0, 4.0, 1))    # 超 -55%
+        self.assertTrue(fetch_data.price_sane(10.0, 25.0, 5))    # 长期停报复出放行
+
+    def test_norm_history_keeps_none_gaps(self):
+        import fetch_data
+        h = fetch_data.norm_history([1.2, None, -3, 2.5], weeks=5)
+        self.assertEqual(h, [None, 1.2, None, None, 2.5])
+
+    def test_append_price_same_day_idempotent_and_no_backdate(self):
+        import fetch_data
+        item = {
+            "name": "测试菜",
+            "source": fetch_data.LOCAL_SOURCE_NAME,
+            "currentPrice": 5.0,
+            "updated": "2026-10-20",
+            "history": [None] * 50 + [4.8, 5.0],
+            "historyDates": fetch_data.dates_ending(52, "2026-10-20"),
+            "prevObsAge": 2,
+            "obsWeeks": 2,
+        }
+        # 同日重跑：覆盖末位，不增加 obsWeeks，不篡改 prevObsAge
+        self.assertTrue(fetch_data.append_price(item, 5.1, "2026-10-20", gap_weeks=1))
+        self.assertEqual(item["currentPrice"], 5.1)
+        self.assertEqual(item["obsWeeks"], 2)
+        self.assertEqual(item["prevObsAge"], 2)
+        # 历史日期不能倒退覆盖
+        self.assertFalse(fetch_data.append_price(item, 4.9, "2026-10-19", gap_weeks=1))
+        self.assertEqual(item["updated"], "2026-10-20")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

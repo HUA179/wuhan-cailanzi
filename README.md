@@ -1,6 +1,6 @@
 # 武汉菜篮子 · Wuhan Cai Lan Zi
 
-武汉市 180 个品种（本地菜价 + 全国参考）的官方价格监测面板。移动端优先，单文件前端 + Python 多源爬虫，云端每日自动更新。
+武汉市 174 个品种（本地菜价 + 全国参考）的官方价格监测面板。移动端优先，单文件前端 + Python 多源爬虫，腾讯云函数 SCF 每日 10:05 自动全量更新。
 
 **线上主地址**：[https://wuhan-cailanzi.pages.dev](https://wuhan-cailanzi.pages.dev)（Cloudflare Pages，监听 `main`）
 **线上备份**：[https://hua179.github.io/wuhan-cailanzi/](https://hua179.github.io/wuhan-cailanzi/)（GitHub Pages）
@@ -9,12 +9,12 @@
 
 ## 它显示什么
 
-- **市场均价**：武汉市发改委每日价格 + 农业农村局批发价 + 商务局周报，共 159 个本地品种
+- **市场均价**：武汉市发改委每日零售均价 + 农业农村局批发价 + 发改委商超快照（猪五花肉），共 153 个本地品种
 - **水果**：11 个 —— 全国口径 6 种（富士苹果/巨峰葡萄/香蕉/菠萝/西瓜/鸭梨）+ 全国水果均价 + 新发地分品种（苹果/香蕉/西瓜/**橘子**）
-- **全国参考**：17 个 —— 农业农村部周报分品种水果 + 日报全国均价基准（蔬菜/水果/猪肉/牛肉/羊肉/鸡蛋/白条鸡/鲫鱼/鲤鱼/白鲢鱼/大带鱼）
-- **商超价格**：真实超市监测点报价（中百仓储、沃尔玛），27 个品种，含「贵 ¥X / 省 ¥X」差价。同一品种取两家监测点中**更便宜的那家**并标出店名，价格相同时中百优先
-- **52 周走势**：61 个品种有真实历史回溯（其中 11 个 52 周零缺口），其余按分类价格指数推算（形状真实、绝对价锚定当日实价）
-- **来源标注**：每个品种卡片标出具体数据源（发改委·每日 / 农业局·批发 / 商务局·周报 / 全国·参考 / 新发地·批发）
+- **全国参考**：17 个 —— 农业农村部周报分品种水果（独立周报时间轴）+ 日报全国均价基准（独立日报时间轴，日更）
+- **商超价格**：真实超市监测点报价（中百仓储、沃尔玛），约 28 个品种，含「贵 ¥X / 省 ¥X」差价（`猪五花肉` 无农贸均价对照，独立标「商超快照价」）。同一品种取两家监测点中**更便宜的那家**并标出店名，价格相同时中百优先
+- **52 周走势**：61 个品种有真实历史回溯（其中 11 个 52 周零缺口），其余 112 个批发补充品种按分类链式环比价格指数推算（形状真实、绝对价锚定当日实价，消除换季成分漂移）
+- **来源标注**：每个品种卡片标出具体数据源（发改委·每日 / 发改委·商超 / 农业局·批发 / 全国·参考 / 新发地·批发）
 - **单位分口径**：本地零售 `元/500g`，全国参考与新发地 `元/公斤`（批发），卡片上按品种显示，前端不假设统一单位
 
 ## 技术栈
@@ -24,7 +24,7 @@
 | 前端 | 单文件 `index.html`，Vue 3（Global Build）+ ECharts + 预编译 Tailwind CSS，**依赖全部本地化，不请求任何公共 CDN** |
 | 数据 | `data.json`，静态 JSON，前端 `fetch` 读取 |
 | 爬虫 | `fetch_data.py`，requests + BeautifulSoup + pypinyin |
-| 自动化 | GitHub Actions 每日 06:00（北京时间）跑增量更新并提交 |
+| 自动化 | 腾讯云函数 SCF `cailanzi-full`（国内 IP）每日 10:05 跑 `full_fetch()` 并提交 `data.json`（GitHub Actions 已废弃） |
 | 托管 | Cloudflare Pages（主）+ GitHub Pages（备） |
 
 ## 快速开始
@@ -52,15 +52,15 @@ python -m http.server 8000
 python fetch_data.py --mode=full             # 全量：回溯 52 周真实历史 + 全量品种
 python fetch_data.py --mode=daily            # 增量（默认）：只抓今天一个截面
 python fetch_data.py --city=wuhan --mode=full # 指定城市（默认读 CAILANZI_CITY，再退回 wuhan）
-python -m unittest discover -s tests -v       # 离线单元测试（不联网，19 项）
+python -m unittest discover -s tests -v       # 离线单元测试（不联网，38 项）
 ```
 
-> 注意：脚本不解析 `--help`，任何无法识别的参数都会按默认 `daily` 直接跑一次真实抓取并写 `data.json`。想看帮助请读源码 `main()`，不要在正式目录里试探。
+> 现已支持 `python fetch_data.py --help` 安全查看参数，任何未知参数都会直接报错退出，不会误触发抓取或写盘。
 
 **为什么分两种**：武汉市发改委接口是裸 IP `58.48.136.167:7600`，**境外不可达**（ConnectTimeout 20s）。GitHub Actions 的机器在境外，抓不到这条主源，所以：
 
-- **云端**只跑 `--mode=daily`，把今天的新价追加到 52 周序列末尾、淘汰最老一周、重算百分位。请求数个位数，几秒跑完。
-- **本地**需要定时跑 `--mode=full`（建议每周一次），把发改委那 40 个品种的真实历史和商超价刷新，然后 `git push`。
+- **云端（腾讯云 SCF `cailanzi-full`）**在国内运行，直接执行 `full_fetch()`，每天 10:05 更新真实 52 周历史与全量 174 品种并推送至 GitHub `main`（GitHub Actions 已废弃）。
+- **`--mode=daily`** 保留用于境外/手工增量更新，按自然周窗口更新，不挤占 52 周历史槽位。
 
 ## 数据源
 
@@ -127,7 +127,7 @@ sources/agri_national.py             农业农村部全国周报 + 日报
 sources/xinfadi.py                   北京新发地分品种水果
 sources/variety_map.py               新发地「具体品种名 → 品类」白名单映射
 tests/test_sources.py                离线单元测试（映射表 / 表5解析 / 日报抽数 / 城市配置）
-data.json                            数据（180 条，每条 52 周 history）
+data.json                            数据（174 条，每条 52 周 history）
 requirements.txt                     依赖（只有 3 个第三方包）
 .github/workflows/update-price.yml   每日自动更新
 ```

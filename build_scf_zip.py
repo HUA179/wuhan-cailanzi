@@ -141,6 +141,24 @@ def pack():
     log("打包完成：%.2f MB / %d 文件（跳过 %d 个缓存）" % (size / 1048576, n, skipped))
     log("路径：%s" % ZIP)
 
+    import hashlib
+    log("核心源码 MD5 摘要：")
+    check_files = list(ROOT_FILES)
+    for d in ROOT_DIRS:
+        dd = os.path.join(SRC, d)
+        for fn in sorted(os.listdir(dd)):
+            if fn.endswith(".py"):
+                check_files.append(d + "/" + fn)
+    with zipfile.ZipFile(ZIP, "r") as z:
+        for rel in check_files:
+            with open(os.path.join(SRC, rel), "rb") as f:
+                src_md5 = hashlib.md5(f.read()).hexdigest()
+            zip_md5 = hashlib.md5(z.read(rel)).hexdigest()
+            mark = "OK" if src_md5 == zip_md5 else "MISMATCH"
+            log("  [%s] %-28s %s" % (mark, rel, zip_md5[:12]))
+            if mark != "OK":
+                raise SystemExit("zip 内 %s 与根目录不一致！" % rel)
+
 
 def main():
     fast = "--fast" in sys.argv

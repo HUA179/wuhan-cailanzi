@@ -35,12 +35,14 @@
     pip install requests beautifulsoup4 pypinyin
 """
 
+import argparse
 import json
 import math
 import os
 import re
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urljoin
@@ -172,6 +174,7 @@ def fgj_get(path, params=None, retries=None):
             if i == n:
                 print(f"  [error] {path} 失败: {type(e).__name__}")
                 return None
+            time.sleep(1.0 * (i + 1))
     return None
 
 
@@ -341,15 +344,27 @@ def fgj_supermarket_extras(store_prices):
 
 # ---------------------------------------------------------------- 农业农村局（补充品种）
 
-def get_soup(url):
-    r = requests.get(url, headers=HEADERS, timeout=TIMEOUT)
-    r.encoding = r.apparent_encoding or "utf-8"
-    r.raise_for_status()
-    return BeautifulSoup(r.text, "html.parser")
+def get_soup(url, retries=None):
+    """复用线程本地 Session 抓 HTML，带轻量重试退避。"""
+    n = RETRY if retries is None else retries
+    last = None
+    for i in range(n + 1):
+        try:
+            r = _sess().get(url, headers={"User-Agent": HEADERS["User-Agent"]}, timeout=TIMEOUT)
+            r.encoding = r.apparent_encoding or "utf-8"
+            r.raise_for_status()
+            return BeautifulSoup(r.text, "html.parser")
+        except Exception as e:
+            last = e
+            if i == n:
+                raise
+            time.sleep(1.0 * (i + 1))
+    raise last
 
 
-def latest_article_urls(column_path, take, base=NYNCJ_BASE):
-    list_url = urljoin(base, column_path)
+def latest_article_urls(column_path, take, base=None):
+    base_url = NYNCJ_BASE if base is None else base
+    list_url = urljoin(base_url, column_path)
     soup = get_soup(list_url)
     urls = []
     for a in soup.find_all("a", href=True):
@@ -689,12 +704,12 @@ def stale_check(label, date_str, days=STALE_DAYS):
 
 def build_cat_index(daily_cache, dates, name2cat):
     """
-    用发改委的真实历史，按分类算出「周度价格指数」。
+    用发改委的真实历史，按分类算出「链式环比价格指数」。
 
-    返回 {分类: [相对末周的比值...]}，末周比值恒为 1.0。
-    农业农村局/商务局只提供当日价，拿不到历史文章（栏目只留 6 天、无分页），
-    所以补充品种的走势用本分类的真实指数推算——涨跌方向、季节形状都来自真实行情，
-    只把绝对价格水平锚定在该品种当天的真实报价上。
+    返回 {分类: [相对末周的比值...]}，末个有数据周比值恒为 1.0。
+    相比非固定篮子算术均值，链式环比只用相邻两有效周【共同有报价的品种】算平均涨跌比，
+    再逐周累乘归一化，彻底消除季节/间歇品种（如藜蒿、食盐）进出篮子造成的伪跳变。
+    无数据周仍保持 None，绝不前向填充或插值。
     """
     idx = {}
     cats = {}
@@ -702,20 +717,45 @@ def build_cat_index(daily_cache, dates, name2cat):
         cats.setdefault(c, []).append(n)
 
     for cat, names in cats.items():
-        series = []
-        for d in dates:
+        week_maps = []
+        valid_indices = []
+        for i, d in enumerate(dates):
             day = daily_cache.get(d) or {}
-            vals = [day[n]["avg"] for n in names if n in day]
-            series.append(sum(vals) / len(vals) if vals else None)
-        # 不再前向填充：缺失的那周保持 None，指数曲线该断就断。
-        # 原来 fill_series 会把空周填成前值，等于凭空造出一段「价格平稳」。
-        anchors = [v for v in series if v is not None]
-        if len(anchors) < 8:
+            m = {}
+            for n in names:
+                row = day.get(n)
+                if not row:
+                    continue
+                v = _finite_pos(row.get("avg"))
+                if v is not None:
+                    m[n] = v
+            week_maps.append(m)
+            if m:
+                valid_indices.append(i)
+        if len(valid_indices) < 8:
             continue
-        last = anchors[-1]
-        if not last:
+
+        levels = [None] * len(dates)
+        prev_i = valid_indices[0]
+        levels[prev_i] = 1.0
+        for cur_i in valid_indices[1:]:
+            pm = week_maps[prev_i]
+            cm = week_maps[cur_i]
+            common = [n for n in cm if n in pm and pm[n] > 0]
+            if common:
+                step_ratio = sum(cm[n] / pm[n] for n in common) / len(common)
+            else:
+                # 极端情况：相邻两周无共同品种，才退回当周算术均值比
+                p_avg = sum(pm.values()) / len(pm)
+                c_avg = sum(cm.values()) / len(cm)
+                step_ratio = (c_avg / p_avg) if p_avg > 0 else 1.0
+            levels[cur_i] = levels[prev_i] * step_ratio
+            prev_i = cur_i
+
+        last_val = levels[valid_indices[-1]]
+        if not last_val or not math.isfinite(last_val) or last_val <= 0:
             continue
-        idx[cat] = [round(v / last, 6) if v is not None else None for v in series]
+        idx[cat] = [round(v / last_val, 6) if v is not None else None for v in levels]
     return idx
 
 
@@ -1505,19 +1545,44 @@ def append_price(it, price, date_str, gap_weeks=1):
               f"（{price / old * 100:.0f}%），保留旧值")
         return False
 
-    # 不许把 updated 往回拨。
-    # 周末/节假日 fgj_latest_date() 会平滑回退到最近一个有数据的日期，
-    # 那个日期可能比 data.json 里已经存着的还早（比如数据集已到 10-26，
-    # 而这一轮只拿到 10-23）。此时追加会在序列尾部多出一个倒着的点，
-    # historyDates 也会整体倒退，图上就是一条倒退的时间轴。
+    # 不许把 updated 往回拨，且 date_str 必须是合法 ISO 日期。
+    try:
+        new_dt = datetime.strptime(str(date_str)[:10], "%Y-%m-%d").date()
+        date_str = new_dt.strftime("%Y-%m-%d")
+    except (TypeError, ValueError):
+        return False
+
     prev_date = str(it.get("updated") or "")[:10]
     if prev_date and date_str < prev_date:
         print(f"  [skip] {it.get('name')} 数据日 {date_str} 早于现有 {prev_date}，不回溯覆盖")
         return False
 
-    same_day = it.get("updated") == date_str
-    if same_day:
-        h[-1] = price                      # 同日重跑：覆盖，不追加
+    # 区分「同周内日更覆写」与「跨周右移追加」：
+    # 52 周数组每格代表 1 周（7 天）。若距上一个槽位（倒数第 2 格的日期）不足 10 天，
+    # 说明仍在当前周窗口内，应原地覆写末位而不能挤掉最老一周，否则连续跑 5 天 daily 会把时间轴写歪。
+    existing_dates = it.get("historyDates") or []
+    same_day = (prev_date == date_str)
+    same_week_slot = same_day
+    if not same_day and len(existing_dates) >= 2 and existing_dates[-2]:
+        try:
+            prev_slot_dt = datetime.strptime(str(existing_dates[-2])[:10], "%Y-%m-%d").date()
+            if (new_dt - prev_slot_dt).days < 10:
+                same_week_slot = True
+        except ValueError:
+            pass
+    elif not same_day and prev_date:
+        try:
+            prev_dt = datetime.strptime(prev_date, "%Y-%m-%d").date()
+            if (new_dt - prev_dt).days < 7:
+                same_week_slot = True
+        except ValueError:
+            pass
+
+    if same_week_slot:
+        if not h:
+            h = [None] * (WEEKS - 1) + [price]
+        else:
+            h[-1] = price                      # 同日/同周重跑：原地覆写末位，不挤占历史周槽
     else:
         # 长度对齐用 None 补，绝不拿最早一周的旧价向前填充
         while len(h) < WEEKS - 1:
@@ -1532,13 +1597,14 @@ def append_price(it, price, date_str, gap_weeks=1):
     it["yearPosition"] = year_position(h, price)
     it["updated"] = date_str
 
-    if it.get("source") == LOCAL_SOURCE_NAME:
-        it["historyReal"] = True
-        it["historyKind"] = "real"
-        # 上一周真实有报价的值（跳过停报周留下的 None）
-        it["prevObs"] = next((v for v in reversed(h[:-1]) if v is not None), None)
+    if it.get("source") == LOCAL_SOURCE_NAME or it.get("historyReal"):
+        if it.get("source") == LOCAL_SOURCE_NAME:
+            it["historyReal"] = True
+            it["historyKind"] = "real"
+        prev_obs_val, prev_obs_age = prev_obs_of(h)
+        it["prevObs"] = prev_obs_val
         if not same_day:
-            it["prevObsAge"] = gap_weeks
+            it["prevObsAge"] = int(max(1, round(gap_weeks))) if prev_obs_age is None else int(prev_obs_age)
         it["obsWeeks"] = sum(1 for v in h if v is not None)
     return True
 
@@ -1580,12 +1646,17 @@ def daily_update():
         return full_fetch()
     print(f"[增量] 读入 {len(items)} 个品种（现有历史 {len(items[0].get('history') or [])} 周）")
 
-    # 按数据源分开索引，绝不能混：农业局的「花菜」是批发价 1.5，
-    # 发改委的「花菜」是零售价 3.97，混用会把零售价写成批发价（还触发健康检查）。
+    # 按数据源严格分开索引，绝不能混：
+    # 发改委零售 / 商超快照 / 农业局批发 / 商务局 / 全国参考 / 新发地各有独立口径。
+    super_source = SUPER_EXTRA.get("source") or "商超快照"
     index_fgj = {item_key(it): it for it in items
                  if it.get("source") == LOCAL_SOURCE_NAME}
-    index_supp = {item_key(it): it for it in items
-                  if it.get("source") != LOCAL_SOURCE_NAME}
+    index_super = {item_key(it): it for it in items
+                   if it.get("source") == super_source}
+    index_nyncj = {item_key(it): it for it in items
+                   if it.get("source") == "农业农村局·批发"}
+    index_sw = {item_key(it): it for it in items
+                if it.get("source") == "商务局·周报"}
     updated = 0
 
     # -------- 1. 发改委今日零售价（1 次请求，不通就跳过）--------
@@ -1661,46 +1732,48 @@ def daily_update():
             # 商超独有品种（猪五花肉）走独立陈旧闸门：它是周更快照，不能按日更的 3 天算
             extras = fgj_supermarket_extras(store_prices)
             if extras:
-                fresh, _age = stale_check(SUPER_EXTRA.get("source") or "商超快照",
-                                          super_snapshot, SUPER_SNAPSHOT_STALE_DAYS)
                 n = 0
-                if fresh:
-                    for ex in extras:
-                        it = index_supp.get(ex["name"])
-                        if not it:
-                            print(f"  [提示] 商超快照有新品种「{ex['name']}」，需 --mode=full 建条目")
-                            continue
-                        gap = weeks_since(it.get("updated") or "")
-                        if append_price(it, ex["price"], super_snapshot, gap_weeks=max(1, gap)):
-                            it["supermarketPrice"] = ex["price"]
-                            it["storeName"] = ex["store"]
-                            n += 1
-                    updated += n
+                for ex in extras:
+                    snap_date = ex.get("snap") or super_snapshot
+                    fresh, _age = stale_check(f"{super_source}·{ex['name']}",
+                                              snap_date, SUPER_SNAPSHOT_STALE_DAYS)
+                    if not fresh:
+                        continue
+                    it = index_super.get(ex["name"])
+                    if not it:
+                        print(f"  [提示] 商超快照有新品种「{ex['name']}」，需 --mode=full 建条目")
+                        continue
+                    gap = weeks_since(it.get("updated") or "")
+                    if append_price(it, ex["price"], snap_date, gap_weeks=max(1, round(gap))):
+                        it["supermarketPrice"] = ex["price"]
+                        it["storeName"] = ex["store"]
+                        n += 1
+                updated += n
                 print(f"  商超快照补充 {n} 种（{len(extras)} 种候选，数据日 {super_snapshot}）")
         except Exception as e:
             print(f"  [error] 商超价: {type(e).__name__}")
 
-    # -------- 2. 农业局批发价（3 个栏目 × 最新 1 篇）--------
+    # -------- 2. 农业局批发价（与全量一致，按 src["take"] 抓文章并合并）--------
     # 数据日必须用文章自己的日期（形如 t20261026_...），不能借用发改委的 latest：
     # 两个源更新节奏不同，借用等于把批发价改标成零售价那天，陈旧检测也会失灵。
     print("[抓取] 农业农村局 · 今日批发价 ...")
     for src in NYNCJ_SOURCES:
         try:
-            urls = latest_article_urls(src["column"], 1)
+            urls = latest_article_urls(src["column"], src["take"])
             if not urls:
                 print(f"  [WARNING] 数据源陈旧 | 农业农村局·{src['category']}：栏目里没有文章")
                 continue
-            adate = article_date(urls[0]) or latest
+            adate = max((d for d in (article_date(u) for u in urls) if d), default=latest)
             cand = merge_markets([parse_price_table(u) for u in urls])
             fresh, _age = stale_check(f"农业农村局·{src['category']}", adate)
             if fresh:
                 n = 0
                 for it_new in cand:
-                    it = index_supp.get(it_new["name"])
+                    it = index_nyncj.get(it_new["name"])
                     if not it:
                         continue
                     gap = weeks_since(it.get("updated") or "")
-                    if append_price(it, it_new["price"], adate, gap_weeks=max(1, gap)):
+                    if append_price(it, it_new["price"], adate, gap_weeks=max(1, round(gap))):
                         n += 1
                 updated += n
                 print(f"  {src['category']}: 更新 {n} 种（数据日 {adate}）")
@@ -1722,11 +1795,11 @@ def daily_update():
             n = 0
             for cat, rows in sw["rows"].items():
                 for it_new in rows:
-                    it = index_supp.get(it_new["name"])
+                    it = index_sw.get(it_new["name"])
                     if not it:
                         continue
                     gap = weeks_since(it.get("updated") or "")
-                    if append_price(it, it_new["price"], sw["date"], gap_weeks=max(1, gap)):
+                    if append_price(it, it_new["price"], sw["date"], gap_weeks=max(1, round(gap))):
                         n += 1
             updated += n
             print(f"  周报更新 {n} 种（数据日 {sw['date']}）")
@@ -1815,22 +1888,24 @@ def refresh_reference(items):
     return n
 
 
-def main():
-    mode = "daily"
-    city = None
-    for a in sys.argv[1:]:
-        if a.startswith("--mode="):
-            mode = a.split("=", 1)[1].strip()
-        elif a.startswith("--city="):
-            city = a.split("=", 1)[1].strip()
-        elif a in ("--full", "-f"):
-            mode = "full"
-        elif a in ("--daily", "-d"):
-            mode = "daily"
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="武汉菜篮子 · 多源菜价抓取脚本（支持 --mode=full / --mode=daily）",
+    )
+    parser.add_argument("--mode", choices=("daily", "full"), default=None, help="抓取模式（默认 daily）")
+    parser.add_argument("--full", "-f", action="store_true", help="等同 --mode=full")
+    parser.add_argument("--daily", "-d", action="store_true", help="等同 --mode=daily")
+    parser.add_argument("--city", default=None, help="城市配置 id（默认读环境变量 CAILANZI_CITY，再退回 wuhan）")
+    args = parser.parse_args(argv)
 
-    if mode not in ("daily", "full"):
-        print(f"[error] 未知模式 {mode}，可选 daily / full")
-        sys.exit(2)
+    if args.full and args.daily:
+        parser.error("不能同时指定 --full 与 --daily")
+    mode = args.mode or ("full" if args.full else "daily")
+    if args.full:
+        mode = "full"
+    elif args.daily:
+        mode = "daily"
+    city = args.city.strip() if args.city else None
 
     if city:
         configure(city)

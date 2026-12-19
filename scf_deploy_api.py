@@ -66,12 +66,12 @@ def _load_env_file(path: str) -> dict:
 
 
 def find_zip(here: str) -> str | None:
-    """按优先级找部署包：根目录 scf_dist → scf_pack 老路径 → 任意浅层同名文件。"""
+    """按优先级找部署包：优先取 build_scf_zip.py 实际输出路径 scf_pack/.../scf_dist，再看根目录。"""
     cands = [
-        os.path.join(here, "scf_dist", "cailanzi-scf.zip"),
         os.path.join(here, "scf_pack", "03-部署脚本", "wuhan-cailanzi", "scf_dist",
                      "cailanzi-scf.zip"),
         os.path.join(here, "scf_pack", "wuhan-cailanzi", "scf_dist", "cailanzi-scf.zip"),
+        os.path.join(here, "scf_dist", "cailanzi-scf.zip"),
     ]
     for c in cands:
         if os.path.isfile(c):
@@ -101,6 +101,9 @@ def _swap_guard(sid: str, skey: str) -> tuple[str, str]:
 def load_credentials() -> tuple[str, str, str]:
     sid = os.environ.get("TENCENTCLOUD_SECRET_ID", "").strip()
     skey = os.environ.get("TENCENTCLOUD_SECRET_KEY", "").strip()
+    if sid and skey:
+        sid, skey = _swap_guard(sid, skey)
+        return sid, skey, "<环境变量>"
 
     if not (sid and skey):
         here = os.path.dirname(os.path.abspath(__file__))
@@ -285,16 +288,20 @@ def fix_triggers(fn: dict, sid: str, skey: str) -> None:
         print(f"[触发器] {TARGET_CRON} 已生效，无需改动")
         return
 
-    for t in [t for t in triggers if t.get("Type") == "timer"]:
+    # 只重建一个定时器为目标时间，避免账号里有多条旧触发器时全部建成开启状态导致重复执行
+    timer_triggers = [t for t in triggers if t.get("Type") == "timer"]
+    keep_name = (timer_triggers[0].get("TriggerName") if timer_triggers else None) or "cailanzi-daily-1005"
+    for i, t in enumerate(timer_triggers):
         old = cron_of(t)
-        print(f"[触发器] 重建 {t.get('TriggerName')}（原 `{old}`）")
+        print(f"[触发器] 删除旧触发器 {t.get('TriggerName')}（原 `{old}`）")
         call("DeleteTrigger", {
             "FunctionName": fn["name"],
             "Namespace": fn["namespace"],
             "TriggerName": t.get("TriggerName"),
             "Type": "timer",
         }, sid, skey, fn["region"])
-        _create_trigger(fn, sid, skey, t.get("TriggerName") or "cailanzi-daily-1005")
+        if i == 0:
+            _create_trigger(fn, sid, skey, keep_name)
 
     for t in list_triggers(fn, sid, skey):
         print(f"[触发器] 现在：{t.get('TriggerName')} `{t.get('TriggerDesc')}` "
@@ -349,8 +356,25 @@ def update_env(fn: dict, new_vars: dict, sid: str, skey: str) -> None:
     print("[环境变量] 已保存，其余键保持不变")
 
 
+def wait_active(fn: dict, sid: str, skey: str, max_wait: int = 90) -> None:
+    """轮询 GetFunction 等待云函数回到 Active 状态，避免紧接着调用报 Updating。"""
+    deadline = time.time() + max_wait
+    last_status = "?"
+    while time.time() < deadline:
+        g = call("GetFunction", {"FunctionName": fn["name"], "Namespace": fn["namespace"]},
+                 sid, skey, fn["region"])
+        last_status = g.get("Status") or "?"
+        if last_status == "Active":
+            return
+        if "Failed" in last_status:
+            raise RuntimeError(f"云函数进入异常状态：{last_status}（{g.get('StatusDesc', '')}）")
+        print(f"[状态] 当前 {last_status}，等待 Active …")
+        time.sleep(3)
+    print(f"[warn] 等待 {max_wait}s 后仍为 {last_status}，继续尝试")
+
+
 # ---------------------------------------------------------------- 触发验证
-def invoke(fn: dict, sid: str, skey: str) -> None:
+def invoke(fn: dict, sid: str, skey: str) -> bool:
     print("[验证] 立刻同步触发一次（最长等 5 分钟）…")
     # 不带 InvocationType（该接口已废弃此参数，传了会 UnknownParameter）；
     # 函数上限 900 秒且要真抓数据，读超时必须给足
@@ -360,7 +384,8 @@ def invoke(fn: dict, sid: str, skey: str) -> None:
     }, sid, skey, fn["region"], timeout=780)
 
     result = resp.get("Result", {}) or {}
-    if result.get("ErrMsg"):
+    has_err = bool(result.get("ErrMsg"))
+    if has_err:
         print(f"[验证] 函数报错：{result.get('ErrMsg')}")
 
     log = result.get("Log", "") or ""
@@ -379,6 +404,7 @@ def invoke(fn: dict, sid: str, skey: str) -> None:
     ret = result.get("RetMsg", "")
     if ret:
         print(f"[验证] 返回值：{ret[:500]}")
+    return not has_err
 
 
 # ---------------------------------------------------------------- 主流程
@@ -396,9 +422,19 @@ def main() -> int:
 
     here = os.path.dirname(os.path.abspath(__file__))
     zip_path = args.zip or find_zip(here)
-    if zip_path is None:
+    need_zip = args.apply and not args.skip_code
+    if need_zip and (zip_path is None or not os.path.isfile(zip_path)):
         print("[代码] 没找到 cailanzi-scf.zip，先跑 build_scf_zip.py --fast")
         return 2
+    if need_zip and zip_path:
+        zip_mtime = os.path.getmtime(zip_path)
+        stale_src = []
+        for fn_src in ("fetch_data.py", "index.py", "sources/agri_national.py", "sources/xinfadi.py"):
+            sp = os.path.join(here, fn_src)
+            if os.path.isfile(sp) and os.path.getmtime(sp) > zip_mtime + 2:
+                stale_src.append(fn_src)
+        if stale_src:
+            print(f"[warn] 部署包时间早于源码 {', '.join(stale_src)}！建议先重跑 build_scf_zip.py --fast")
 
     sid, skey, src = load_credentials()
     print(f"[凭据] SecretId={sid[:6]}…{sid[-4:]}  来源={src}")
@@ -425,24 +461,24 @@ def main() -> int:
         print("\n巡检完毕。要真正动手加 --apply（传代码）+ 可选 --invoke（跑一次验证）。")
         return 0
 
-    if not args.skip_code and not os.path.isfile(zip_path):
-        print(f"[代码] 找不到 {zip_path}，先跑 build_scf_zip.py --fast")
-        return 2
-
     if args.gh_token_file:
         tok = open(args.gh_token_file, encoding="utf-8-sig").read().strip()
         if not tok:
             print("[环境变量] 令牌文件是空的，放弃")
             return 2
         update_env(fn, {"GH_TOKEN": tok}, sid, skey)
+        wait_active(fn, sid, skey)
 
     if not args.skip_code:
         update_code(fn, zip_path, sid, skey)
+        wait_active(fn, sid, skey)
     if not args.skip_trigger:
         fix_triggers(fn, sid, skey)
     if args.invoke:
-        time.sleep(5)
-        invoke(fn, sid, skey)
+        ok = invoke(fn, sid, skey)
+        if not ok:
+            print("\n[失败] 云函数执行报错，请查看上方日志。")
+            return 1
 
     print("\n全部完成。日常自检：每天 10:06 看仓库是否多一条 `chore: SCF 全量更新菜价`。")
     return 0

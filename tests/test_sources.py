@@ -638,5 +638,107 @@ class TestBatch2Sources(unittest.TestCase):
         self.assertEqual(v["aquatic"]["白鲢鱼"], 10.1)
 
 
+class TestBatch3Hardening(unittest.TestCase):
+    def test_chain_index_immune_to_composition_shift(self):
+        import fetch_data
+        dates = [f"2026-01-{i+1:02d}" for i in range(10)]
+        # A 品种全程 10.0 元不变；B 品种（高价季节菜 40.0 元）仅在第 5~9 周出现。
+        # 旧算术均值在第 5 周会从 10 突变到 25（+150%），链式指数必须保持恒为 1.0！
+        daily_cache = {}
+        for i, d in enumerate(dates):
+            day = {"A": {"avg": 10.0}}
+            if i >= 5:
+                day["B"] = {"avg": 40.0}
+            daily_cache[d] = day
+        idx = fetch_data.build_cat_index(daily_cache, dates, {"A": "蔬菜", "B": "蔬菜"})
+        self.assertEqual(idx["蔬菜"], [1.0] * 10)
+
+    def test_append_price_same_week_does_not_shift_slots(self):
+        import fetch_data
+        start_dates = fetch_data.dates_ending(52, "2026-12-18")
+        hist = [float(i + 1) for i in range(52)]
+        item = {
+            "name": "丝瓜",
+            "source": fetch_data.LOCAL_SOURCE_NAME,
+            "currentPrice": 52.0,
+            "updated": "2026-12-18",
+            "history": list(hist),
+            "historyDates": list(start_dates),
+            "historyReal": True,
+            "obsWeeks": 52,
+        }
+        # 隔 1 天（12-19）仍在同一周槽位（距倒数第 2 格 12-11 仅 8 天 < 10）：应原地覆写末位，不淘汰最老一周（1.0）
+        self.assertTrue(fetch_data.append_price(item, 53.0, "2026-12-19", gap_weeks=1))
+        self.assertEqual(item["history"][0], 1.0)
+        self.assertEqual(item["history"][-1], 53.0)
+        self.assertEqual(item["updated"], "2026-12-19")
+        # 隔 7 天（12-26，距倒数第 2 格 12-12 达 14 天 >= 10）：真正跨周右移，最老一周被淘汰
+        self.assertTrue(fetch_data.append_price(item, 54.0, "2026-12-26", gap_weeks=1))
+        self.assertEqual(item["history"][0], 2.0)
+        self.assertEqual(item["history"][-1], 54.0)
+        self.assertIsInstance(item["prevObsAge"], int)
+
+    def test_daily_update_isolates_sources_by_source_key(self):
+        import json
+        import tempfile
+        from unittest import mock
+        import fetch_data
+
+        dates = fetch_data.dates_ending(52, "2026-12-18")
+        seed = [
+            {
+                "id": 1, "name": "苹果", "rawName": "苹果", "pinyin": "pg",
+                "category": "水果", "unit": "kg", "unitLabel": "元/公斤",
+                "currentPrice": 6.3, "supermarketPrice": None, "storeName": "",
+                "yearPosition": 50, "history": [6.0] * 51 + [6.3],
+                "historyDates": dates, "historyKind": "real", "historyReal": True,
+                "obsWeeks": 52, "source": "新发地·批发", "updated": "2026-12-18",
+            },
+            {
+                "id": 2, "name": "萝卜", "rawName": "萝卜", "pinyin": "lb",
+                "category": "蔬菜", "unit": "500g",
+                "currentPrice": 1.2, "supermarketPrice": None, "storeName": "",
+                "yearPosition": 50, "history": [1.2] * 52,
+                "historyDates": dates, "historyKind": "index", "historyReal": False,
+                "obsWeeks": 52, "source": "农业农村局·批发", "updated": "2026-12-18",
+            },
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "data.json")
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(seed, f, ensure_ascii=False)
+            today_str = fetch_data._now_cst().strftime("%Y-%m-%d")
+            url = f"https://nyncj.wuhan.gov.cn/t{today_str.replace('-', '')}_1.shtml"
+
+            # 模拟农业局原始表同时返回「苹果 3.0（元/500g）」与「萝卜 1.3」
+            with mock.patch.object(fetch_data, "DATA_FILE", p), \
+                 mock.patch.object(fetch_data, "fgj_reachable", return_value=False), \
+                 mock.patch.object(fetch_data, "latest_article_urls", side_effect=lambda col, take, base=None: [url] if "scpfjg" in col else []), \
+                 mock.patch.object(fetch_data, "parse_price_table", return_value=[{"name": "苹果", "price": 3.0}, {"name": "萝卜", "price": 1.3}]), \
+                 mock.patch.object(fetch_data, "sw_fetch", return_value={"ok": False, "date": None, "rows": {}, "reason": "图", "url": "", "title": ""}), \
+                 mock.patch.object(fetch_data, "refresh_reference", return_value=0):
+                fetch_data.daily_update()
+
+            with open(p, encoding="utf-8") as f:
+                after = {x["name"]: x for x in json.load(f)}
+            # 新发地苹果（元/公斤 6.3）绝不能被农业局苹果（3.0）覆盖
+            self.assertEqual(after["苹果"]["currentPrice"], 6.3)
+            self.assertEqual(after["苹果"]["source"], "新发地·批发")
+            self.assertEqual(after["萝卜"]["currentPrice"], 1.3)
+
+    def test_fetch_data_help_exits_zero_without_writing(self):
+        import io
+        from contextlib import redirect_stdout
+        import fetch_data
+
+        buf = io.StringIO()
+        with self.assertRaises(SystemExit) as ctx, redirect_stdout(buf):
+            fetch_data.main(["--help"])
+        self.assertEqual(ctx.exception.code, 0)
+        with self.assertRaises(SystemExit) as ctx2:
+            fetch_data.main(["--unknown-flag"])
+        self.assertNotEqual(ctx2.exception.code, 0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

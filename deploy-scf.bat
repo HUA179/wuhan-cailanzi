@@ -6,7 +6,16 @@ echo ============================================
 echo  Wuhan Cailanzi  SCF deploy  (upload + cron)
 echo ============================================
 echo.
-".venv\Scripts\python.exe" "scf_deploy_api.py" --apply --invoke
+echo [1/2] Repacking SCF zip from root sources...
+".venv\Scripts\python.exe" -B "build_scf_zip.py" --fast
+if errorlevel 1 (
+  echo [ERROR] build_scf_zip.py failed, aborting deploy.
+  pause >nul
+  exit /b 1
+)
+echo.
+echo [2/2] Deploying to SCF and invoking verification...
+".venv\Scripts\python.exe" -B "scf_deploy_api.py" --apply --invoke
 echo.
 echo --------------------------------------------
 echo  Done. Press any key to close this window.

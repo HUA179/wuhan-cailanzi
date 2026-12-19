@@ -36,12 +36,13 @@
 """
 
 import json
+import math
 import os
 import re
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urljoin
 
 import requests
@@ -83,6 +84,26 @@ DATA_FILE = "data.json"
 STALE_DAYS = 3
 # 商超比价快照是周更（实测 pointDataDate=2026-10-21），阈值单独放宽
 SUPER_SNAPSHOT_STALE_DAYS = 10
+
+_CST = timezone(timedelta(hours=8))
+_LAST_FGJ_PROBE = (None, None)
+LAST_FALLBACK_SOURCES = []
+
+
+def _now_cst():
+    """显式返回北京时间（无 tzinfo），避免宿主机/容器漏配 TZ 造成日期偏移。"""
+    return datetime.now(_CST).replace(tzinfo=None)
+
+
+def _finite_pos(v, hi=10000):
+    """转成有限正浮点数；拒绝 None / NaN / Inf / <=0 / 超上限。"""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(f) or f <= 0 or f > hi:
+        return None
+    return f
 
 
 def configure(city_id=None):
@@ -162,30 +183,36 @@ def fgj_daily(date_str):
     rows = ((data.get("jbsjData") or {}).get("data")) or []
     out = {}
     for r in rows:
-        try:
-            out[r["name"]] = {
-                "avg": float(r.get("avg_price")),
-                "max": float(r.get("max_price") or 0),
-                "min": float(r.get("min_price") or 0),
-                "unit": r.get("unit") or "",
-                "spec": r.get("spec") or "",
-            }
-        except (TypeError, ValueError):
+        avg = _finite_pos(r.get("avg_price"))
+        if avg is None or not r.get("name"):
             continue
+        mx = _finite_pos(r.get("max_price")) or 0.0
+        mn = _finite_pos(r.get("min_price")) or 0.0
+        out[r["name"]] = {
+            "avg": avg,
+            "max": mx,
+            "min": mn,
+            "unit": r.get("unit") or "",
+            "spec": r.get("spec") or "",
+        }
     return out
 
 
-def fgj_latest_date():
+def fgj_latest_date(max_back_days=14):
     """
-    从今天往前找最近一个有数据的日期。
+    从今天往前找最近一个有数据的日期（默认最多回溯 14 天以覆盖长假）。
     一旦遇到网络层失败（返回 None）立刻放弃——说明整条链路不通，
     再往前往后试都是白等。这是 GitHub Actions 跑境外机器时的关键保护。
+    命中的数据会缓存在 _LAST_FGJ_PROBE，供 full_fetch 复用，避免重复拉取。
     """
-    d = datetime.now()
-    for _ in range(6):
+    global _LAST_FGJ_PROBE
+    _LAST_FGJ_PROBE = (None, None)
+    d = _now_cst()
+    for _ in range(max_back_days):
         s = d.strftime("%Y-%m-%d")
         r = fgj_daily(s)
         if r:
+            _LAST_FGJ_PROBE = (s, r)
             return s
         if r is None:
             print("  [warn] 发改委接口不可达，跳过该数据源")
@@ -198,7 +225,7 @@ def fgj_reachable():
     """快速探测发改委是否可达（1 次请求、8 秒超时）。"""
     try:
         r = _sess().get(FGJ_API + "/business/mrjg/queryJBSJData",
-                        params={"date": datetime.now().strftime("%Y-%m-%d")}, timeout=8)
+                        params={"date": _now_cst().strftime("%Y-%m-%d")}, timeout=8)
         return r.status_code == 200
     except Exception:
         return False
@@ -223,10 +250,9 @@ def fgj_point_prices(point_id, date_str):
     rows = data.get("pointData") or []
     out = {}
     for r in rows:
-        try:
-            out[r["name"]] = float(r["price"])
-        except (TypeError, ValueError):
-            continue
+        p = _finite_pos(r.get("price"))
+        if p is not None and r.get("name"):
+            out[r["name"]] = p
     return out
 
 
@@ -244,14 +270,10 @@ def pick_cheapest_supermarket(store_prices, raw_name):
     best_price, best_store = None, ""
     for st in store_prices:
         price = st["prices"].get(raw_name)
-        if not price:
+        v_raw = _finite_pos(price)
+        if v_raw is None:
             continue
-        try:
-            v = round(float(price), 2)
-        except (TypeError, ValueError):
-            continue
-        if v <= 0 or v > 10000:
-            continue
+        v = round(v_raw, 2)
         if (best_price is None or v < best_price
                 or (v == best_price and "中百" in st["name"] and "中百" not in best_store)):
             best_price, best_store = v, st["name"]
@@ -280,16 +302,15 @@ def fgj_point_snapshot(point_id, date_str=None):
     """
     data = fgj_get("/dataStatistics/priceCompare/queryDataForPoint",
                    {"pointId": point_id,
-                    "date": date_str or datetime.now().strftime("%Y-%m-%d")})
+                    "date": date_str or _now_cst().strftime("%Y-%m-%d")})
     if not data:
         return {}, None
     snap = (data.get("pointDataDate") or "")[:10] or None
     out = {}
     for r in data.get("pointData") or []:
-        try:
-            out[r["name"]] = float(r["price"])
-        except (TypeError, ValueError):
-            continue
+        p = _finite_pos(r.get("price"))
+        if p is not None and r.get("name"):
+            out[r["name"]] = p
     return out, snap
 
 
@@ -365,7 +386,7 @@ def parse_price_table(article_url):
 
     def num(s):
         m = re.search(r"\d+(?:\.\d+)?", (s or "").replace(",", ""))
-        return float(m.group()) if m else None
+        return _finite_pos(m.group(), hi=1000) if m else None
 
     out = []
     for cells in rows[1:]:
@@ -622,7 +643,7 @@ def days_old(date_str):
         d = datetime.strptime(str(date_str)[:10], "%Y-%m-%d").date()
     except (TypeError, ValueError):
         return None
-    return (datetime.now().date() - d).days
+    return (_now_cst().date() - d).days
 
 
 def stale_check(label, date_str, days=STALE_DAYS):
@@ -776,17 +797,39 @@ def build_ref_items(result, source):
     return out
 
 
-def add_reference(items, idx):
+def add_reference(items, idx, old_items=None):
     """
     追加「全国参考」和「新发地·批发」两组品种。返回 (items, idx)。
 
     两组源都是全国/北京口径，与城市无关，所以开关写在城市配置里
     （use_national / use_xinfadi），换城市不用改这里。
+    抓取失败或返回 0 条时，从 old_items 按 source 保底继承旧数据并记入 LAST_FALLBACK_SOURCES。
     """
     have = {it.get("name") for it in items}
+    old_items = old_items if old_items is not None else []
+
+    def _inherit_source(src_name):
+        nonlocal idx
+        inherited = 0
+        for it in old_items:
+            if it.get("source") != src_name:
+                continue
+            nm = it.get("name")
+            if not nm or nm in have:
+                continue
+            cp = dict(it)
+            cp["id"] = idx
+            idx += 1
+            items.append(cp)
+            have.add(nm)
+            inherited += 1
+        if inherited:
+            LAST_FALLBACK_SOURCES.append(src_name)
+            print(f"  [保底] {src_name}抓取失败，从旧 {DATA_FILE} 继承 {inherited} 种")
 
     if CITY.get("use_national"):
         print("[抓取] 农业农村部 · 全国参考（周报+日报）...")
+        got = []
         try:
             res = agri_national.collect(weeks=CITY.get("fruit_weeks", WEEKS))
             got = [it for it in build_ref_items(res, "全国参考") if it["name"] not in have]
@@ -802,9 +845,12 @@ def add_reference(items, idx):
                      span[0], span[1], st.get("daily_rows", 0)))
         except Exception as e:
             print("  [error] 全国参考失败: %s: %s" % (type(e).__name__, e))
+        if not got:
+            _inherit_source("全国参考")
 
     if CITY.get("use_xinfadi"):
         print("[抓取] 北京新发地 · 水果分品种日价 ...")
+        got = []
         try:
             res = xinfadi.collect(weeks=CITY.get("fruit_weeks", WEEKS))
             got = [it for it in build_ref_items(res, "新发地·批发") if it["name"] not in have]
@@ -823,42 +869,184 @@ def add_reference(items, idx):
                          " 等 %d 个" % len(unm) if len(unm) > 8 else ""))
         except Exception as e:
             print("  [error] 新发地失败: %s: %s" % (type(e).__name__, e))
+        if not got:
+            _inherit_source("新发地·批发")
 
     return items, idx
+
+
+def load_old_items(path=None):
+    """读取现有基准 data.json，读取或解析失败返回空列表。"""
+    p = DATA_FILE if path is None else path
+    if not os.path.exists(p):
+        return []
+    try:
+        with open(p, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def cat_index_from_items(fgj_items):
+    """
+    发改委不可达时，用已恢复的旧发改委品种历史反算分类价格指数，
+    返回 (cat_index, dates)，保证 112 条农业局品种走势不被清空。
+    """
+    if not fgj_items:
+        return {}, []
+    ref_dates = []
+    for it in fgj_items:
+        dts = it.get("historyDates") or []
+        if len(dts) > len(ref_dates):
+            ref_dates = list(dts)
+    if not ref_dates:
+        return {}, []
+    n = len(ref_dates)
+    daily_cache = {d: {} for d in ref_dates}
+    name2cat = {}
+    for it in fgj_items:
+        name = item_key(it)
+        cat = it.get("category")
+        if not name or not cat:
+            continue
+        name2cat[name] = cat
+        hist = it.get("history") or []
+        dts = it.get("historyDates") or []
+        if len(dts) == len(hist):
+            for d, v in zip(dts, hist):
+                fv = _finite_pos(v)
+                if d in daily_cache and fv is not None:
+                    daily_cache[d][name] = {"avg": fv}
+        elif len(hist) == n:
+            for d, v in zip(ref_dates, hist):
+                fv = _finite_pos(v)
+                if fv is not None:
+                    daily_cache[d][name] = {"avg": fv}
+    return build_cat_index(daily_cache, ref_dates, name2cat), ref_dates
+
+
+def _merge_super_extra_history(old_item, snap_date, price, weeks=WEEKS):
+    """
+    保留商超快照品种（猪五花肉）过去已观测到的不同快照日价格点，
+    绝不插值；观测日对齐到以 snap_date 为末位的 52 周网格。
+    """
+    end_date = snap_date or _now_cst().strftime("%Y-%m-%d")
+    grid = dates_ending(weeks, end_date)
+    obs_by_date = {}
+    if old_item:
+        old_h = old_item.get("history") or []
+        old_d = old_item.get("historyDates") or []
+        for d, v in zip(old_d, old_h):
+            fv = _finite_pos(v)
+            if d and fv is not None:
+                obs_by_date[str(d)[:10]] = round(fv, 2)
+    if snap_date:
+        obs_by_date[snap_date[:10]] = round(price, 2)
+    h = []
+    for gd in grid:
+        if gd in obs_by_date:
+            h.append(obs_by_date[gd])
+        else:
+            try:
+                gdt = datetime.strptime(gd, "%Y-%m-%d").date()
+                hit = None
+                best_gap = 999
+                for od, ov in obs_by_date.items():
+                    odt = datetime.strptime(od, "%Y-%m-%d").date()
+                    gap = abs((odt - gdt).days)
+                    if gap <= 3 and gap < best_gap:
+                        hit, best_gap = ov, gap
+                h.append(hit)
+            except ValueError:
+                h.append(None)
+    h[-1] = round(price, 2)
+    obs_weeks = sum(1 for v in h if v is not None)
+    return h, grid, obs_weeks
+
+
+def _inherit_fgj_and_super(items, used_names, old_items, idx):
+    """
+    发改委不可达时，必须在跑农业农村局之前恢复发改委零售品种与发改委·商超品种，
+    并填入 used_names，避免批发价覆盖同名零售价、猪五花肉丢失。
+    返回 (restored_fgj, restored_super, idx)。
+    """
+    super_source = SUPER_EXTRA.get("source") or "商超快照"
+    restored_fgj = []
+    restored_super = []
+    for it in old_items:
+        src = it.get("source")
+        if src not in (LOCAL_SOURCE_NAME, super_source):
+            continue
+        k = item_key(it)
+        nm = it.get("name", "")
+        if k in used_names or (nm and nm in used_names):
+            continue
+        cp = dict(it)
+        cp["id"] = idx
+        idx += 1
+        items.append(cp)
+        if k:
+            used_names.add(k)
+        if nm:
+            used_names.add(nm)
+        if cp.get("rawName"):
+            used_names.add(cp["rawName"])
+        if src == LOCAL_SOURCE_NAME:
+            restored_fgj.append(cp)
+        else:
+            restored_super.append(cp)
+    if restored_fgj:
+        LAST_FALLBACK_SOURCES.append(LOCAL_SOURCE_NAME)
+        print(f"  [保底] 发改委不可达，先从旧 {DATA_FILE} 恢复 {len(restored_fgj)} 个零售品种（防止重名被批发价覆盖）")
+    if restored_super:
+        LAST_FALLBACK_SOURCES.append(super_source)
+        print(f"  [保底] 先从旧 {DATA_FILE} 恢复 {len(restored_super)} 个商超快照品种（如猪五花肉）")
+    return restored_fgj, restored_super, idx
 
 
 # ---------------------------------------------------------------- 主流程
 
 def full_fetch():
-    """全量抓取：回溯 52 周真实历史 + 全量品种。本地手动跑，一天一次都嫌多。"""
+    """全量抓取：回溯 52 周真实历史 + 全量品种。"""
+    global LAST_FALLBACK_SOURCES
+    LAST_FALLBACK_SOURCES = []
+    old_items = load_old_items()
+
     items = []
     used_names = set()
     idx = 1
+    super_source = SUPER_EXTRA.get("source") or "商超快照"
 
     # ===== 1. 发改委每日价格（主源，含真实历史与商超价）=====
     print("[抓取] %s · 每日价格 ..." % CITY.get("name", ""))
     latest = fgj_latest_date()
     if not latest:
-        print("  [error] 拿不到任何日期的数据，转为仅用农业农村局源")
+        print("  [error] 拿不到任何日期的数据，先从旧基准恢复发改委与商超品种")
 
     daily_cache = {}
     dates = []
     fgj_cat_of = {}          # 发改委原始品种名 -> 分类（用于算分类指数）
+    cat_index = {}
     if latest:
         print(f"  最新数据日: {latest}")
         # 全量模式是「重建」，陈旧也照建（建出来就是官方最新值）；
         # 但必须把状态喊出来，别让人以为数据是今天的。
         stale_check(LOCAL_SOURCE_NAME, latest)
-        # 真实 52 周历史：逐周拉取
+        # 真实 52 周历史：复用探测命中的 latest 当日数据，其余逐周并发拉取
         dates = weekly_dates(latest)
         print(f"  回溯 {len(dates)} 周历史（{dates[0]} ~ {dates[-1]}）...")
+        probe_date, probe_rows = _LAST_FGJ_PROBE
+        todo = [d for d in dates if not (d == probe_date and probe_rows)]
         with ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
-            results = list(ex.map(fgj_daily, dates))
-        daily_cache = dict(zip(dates, results))
-        got = sum(1 for v in daily_cache.values() if v)
+            results = list(ex.map(fgj_daily, todo))
+        daily_cache = dict(zip(todo, results))
+        if probe_date in dates and probe_rows:
+            daily_cache[probe_date] = probe_rows
+        got = sum(1 for d in dates if daily_cache.get(d))
         print(f"  历史样本命中 {got}/{len(dates)} 周")
 
-        today = daily_cache.get(latest, {})
+        today = daily_cache.get(latest) or {}
 
         # 真实商超价：选覆盖最多的 2 家超市（顺带取平台的真实快照日）
         supers = fgj_supermarkets()
@@ -866,9 +1054,9 @@ def full_fetch():
         super_snapshot = None
         for p in supers[:2]:
             prices, snap = fgj_point_snapshot(p["id"], latest)
-            store_prices.append({"name": p["name"], "prices": prices})
+            store_prices.append({"name": p["name"], "prices": prices, "snap": snap})
             super_snapshot = snap or super_snapshot
-            print(f"  商超监测点: {p['name']} → {len(prices)} 个品种有报价")
+            print(f"  商超监测点: {p['name']} → {len(prices)} 个品种有报价（快照日 {snap or '未知'}）")
         if super_snapshot and super_snapshot != latest:
             print(f"  [note] 商超快照日 {super_snapshot}（接口忽略 date 参数，只能取当前快照）")
 
@@ -890,10 +1078,10 @@ def full_fetch():
                 continue                       # 桶装油单位不一致，跳过
             display_name = NAME_ALIAS.get(raw_name, raw_name)
 
-            # 真实历史序列
+            # 真实历史序列（注意 daily_cache[d] 可能为 None，必须 or {} 防崩溃）
             raw_series = []
             for d in dates:
-                r = daily_cache.get(d, {}).get(raw_name)
+                r = (daily_cache.get(d) or {}).get(raw_name)
                 raw_series.append(r["avg"] if r else None)
 
             # 上一周有报价吗？季节性品种（如藜蒿、春笋）夏天会整月停报，
@@ -906,8 +1094,6 @@ def full_fetch():
             obs_weeks = sum(1 for v in raw_series if v is not None)
 
             # 真实报价缺的周一律留 None：不补齐、不生成、不插值。
-            # 以前这里 fill_series 前向填充、不足 8 周还退回随机数，
-            # 结果停报周变成一条水平假线，图上完全看不出断档。
             series = norm_history(raw_series)
             series[-1] = round(row["avg"], 2)      # 末位是今日真实价
 
@@ -941,99 +1127,162 @@ def full_fetch():
             idx += 1
         print(f"  -> 发改委入库 {len(items)} 种（含真实历史与商超价）")
 
+        if not items and old_items:
+            restored_fgj, _restored_sup, idx = _inherit_fgj_and_super(items, used_names, old_items, idx)
+            cat_index, dates = cat_index_from_items(restored_fgj)
+
         # 商超独有品种（目前只有猪五花肉）：商务局停更后，武汉唯一还能拿到的五花肉零售价。
-        # 它没有历史（接口忽略 date 参数，回溯不了），所以 history 只保留末位一个真实点。
+        # 全量模式下陈旧只打 WARNING 并保留真实快照日，不丢弃品种；抓不到则从旧基准继承。
         extras = fgj_supermarket_extras(store_prices)
+        old_super_by_name = {it.get("name"): it for it in old_items if it.get("source") == super_source}
         if extras:
-            fresh, _age = stale_check(SUPER_EXTRA.get("source") or "商超快照",
-                                      super_snapshot, SUPER_SNAPSHOT_STALE_DAYS)
-            if not fresh:
-                print(f"          商超快照补充 0 种（{len(extras)} 种候选被陈旧闸门拦下）")
-            else:
-                for ex in extras:
-                    h = blank_history()
-                    h[-1] = ex["price"]
-                    items.append({
-                        "id": idx,
-                        "name": ex["name"],
-                        "rawName": ex["name"],
-                        "pinyin": pinyin_initials(ex["name"]),
-                        "category": ex["category"],
-                        "unit": "500g",
-                        "currentPrice": ex["price"],
-                        "supermarketPrice": ex["price"],
-                        "storeName": ex["store"],
-                        "yearPosition": None,      # 只有一个快照点，不给百分位
-                        "history": h,
-                        "historyDates": dates_ending(WEEKS, super_snapshot or latest),
-                        "historyKind": "none",     # 无历史，前端按「无数据」处理，不给假曲线
-                        "historyReal": False,
-                        "prevObs": None,
-                        "prevObsAge": None,
-                        "obsWeeks": 1,
-                        "source": SUPER_EXTRA.get("source") or "商超快照",
-                        "updated": super_snapshot or latest,
-                    })
-                    used_names.add(ex["name"])
-                    idx += 1
-                print(f"  -> 商超快照补充 {len(extras)} 种（数据日 {super_snapshot}）："
-                      + "、".join(f"{e['name']} {e['price']}" for e in extras))
+            stale_check(super_source, super_snapshot, SUPER_SNAPSHOT_STALE_DAYS)
+            for ex in extras:
+                old_it = old_super_by_name.get(ex["name"])
+                snap_date = super_snapshot or latest
+                h, hdates, obs_w = _merge_super_extra_history(old_it, snap_date, ex["price"])
+                items.append({
+                    "id": idx,
+                    "name": ex["name"],
+                    "rawName": ex["name"],
+                    "pinyin": pinyin_initials(ex["name"]),
+                    "category": ex["category"],
+                    "unit": "500g",
+                    "currentPrice": ex["price"],
+                    "supermarketPrice": ex["price"],
+                    "storeName": ex["store"],
+                    "yearPosition": None,      # 商超快照不给百分位
+                    "history": h,
+                    "historyDates": hdates,
+                    "historyKind": "none",     # 仅单点/稀疏快照，前端按「快照」处理
+                    "historyReal": False,
+                    "prevObs": None,
+                    "prevObsAge": None,
+                    "obsWeeks": obs_w,
+                    "source": super_source,
+                    "updated": snap_date,
+                })
+                used_names.add(ex["name"])
+                idx += 1
+            print(f"  -> 商超快照补充 {len(extras)} 种（数据日 {super_snapshot}）："
+                  + "、".join(f"{e['name']} {e['price']}" for e in extras))
+        else:
+            for nm, old_it in old_super_by_name.items():
+                if not nm or nm in used_names:
+                    continue
+                cp = dict(old_it)
+                cp["id"] = idx
+                idx += 1
+                items.append(cp)
+                used_names.add(nm)
+                LAST_FALLBACK_SOURCES.append(super_source)
+                print(f"  [保底] 商超快照未取到「{nm}」，沿用旧 {DATA_FILE} 快照（{cp.get('updated')}）")
+    else:
+        # 必须在农业农村局之前先恢复发改委与商超品种，并反算分类指数
+        restored_fgj, _restored_sup, idx = _inherit_fgj_and_super(items, used_names, old_items, idx)
+        cat_index, dates = cat_index_from_items(restored_fgj)
+        if cat_index:
+            print("  [保底] 已从旧发改委历史反算分类指数: "
+                  + ", ".join(f"{c}({len(v)}周)" for c, v in cat_index.items()))
 
     # 用真实历史算出各分类的价格指数，供补充源推算走势
-    cat_index = {}
-    if daily_cache:
+    if daily_cache and fgj_cat_of:
         cat_index = build_cat_index(daily_cache, dates, fgj_cat_of)
         if cat_index:
-            print(f"  分类真实指数: " + ", ".join(
+            print("  分类真实指数: " + ", ".join(
                 f"{c}({len(v)}周)" for c, v in cat_index.items()))
 
     # ===== 2. 农业农村局批发价（补充发改委没有的品种）=====
     print("[抓取] 武汉市农业农村局 · 批发价 ...")
     extra = 0
     for src in NYNCJ_SOURCES:
+        added_this_cat = 0
         try:
             urls = latest_article_urls(src["column"], src["take"])
-            if not urls:
-                continue
-            arts = [parse_price_table(u) for u in urls]
-            for it in merge_markets(arts):
-                if it["name"] in used_names:
-                    continue
-                ratio = cat_index.get(src["category"])
-                if ratio:
-                    h = hist_from_index(it["price"], ratio)
-                    hkind = "index"        # 形状来自分类真实指数，价格锚定当日真实报价
+            if urls:
+                dated_urls = [(u, article_date(u)) for u in urls]
+                valid_dates = [d for _, d in dated_urls if d]
+                if valid_dates:
+                    newest = max(valid_dates)
+                    newest_dt = datetime.strptime(newest, "%Y-%m-%d").date()
+                    kept_pairs = []
+                    for u, d in dated_urls:
+                        if not d:
+                            kept_pairs.append((u, d))
+                            continue
+                        try:
+                            if (newest_dt - datetime.strptime(d, "%Y-%m-%d").date()).days <= 7:
+                                kept_pairs.append((u, d))
+                        except ValueError:
+                            kept_pairs.append((u, d))
+                    src_date = newest
                 else:
-                    h = blank_history()    # 连分类指数都没有 → 整条留空，绝不生成
-                    hkind = "none"
-                hreal = False
-                items.append({
-                    "id": idx,
-                    "name": it["name"],
-                    "rawName": it["name"],
-                    "pinyin": pinyin_initials(it["name"]),
-                    "category": src["category"],
-                    "unit": "500g",
-                    "currentPrice": it["price"],
-                    "supermarketPrice": None,      # 批发价无对应商超价
-                    "storeName": "",
-                    "yearPosition": year_position(h, it["price"]),
-                    "history": h,
-                    "historyDates": dates,
-                    "historyKind": hkind,
-                    "historyReal": hreal,
-                    "prevObs": None,
-                    "prevObsAge": None,
-                    "obsWeeks": 52,
-                    "source": "农业农村局·批发",
-                    "updated": latest or datetime.now().strftime("%Y-%m-%d"),
-                })
-                used_names.add(it["name"])
-                idx += 1
-                extra += 1
-            print(f"  {src['category']}: 当前累计补充 {extra} 种")
+                    kept_pairs = dated_urls
+                    src_date = latest or _now_cst().strftime("%Y-%m-%d")
+
+                # 全量模式下陈旧只喊 WARNING 并如实写文章真实日期，不丢弃品种（防长假误删）
+                stale_check(f"农业农村局·{src['category']}", src_date)
+                arts = [parse_price_table(u) for u, _ in kept_pairs]
+                for it in merge_markets(arts):
+                    if it["name"] in used_names:
+                        continue
+                    ratio = cat_index.get(src["category"])
+                    if ratio:
+                        h = hist_from_index(it["price"], ratio)
+                        hkind = "index"        # 形状来自分类真实指数，价格锚定当日真实报价
+                    else:
+                        h = blank_history()    # 连分类指数都没有 → 整条留空，绝不生成
+                        hkind = "none"
+                    obs_w = sum(1 for v in h if v is not None)
+                    items.append({
+                        "id": idx,
+                        "name": it["name"],
+                        "rawName": it["name"],
+                        "pinyin": pinyin_initials(it["name"]),
+                        "category": src["category"],
+                        "unit": "500g",
+                        "currentPrice": it["price"],
+                        "supermarketPrice": None,      # 批发价无对应商超价
+                        "storeName": "",
+                        "yearPosition": year_position(h, it["price"]),
+                        "history": h,
+                        "historyDates": dates or dates_ending(WEEKS, src_date),
+                        "historyKind": hkind,
+                        "historyReal": False,
+                        "prevObs": None,
+                        "prevObsAge": None,
+                        "obsWeeks": obs_w,
+                        "source": "农业农村局·批发",
+                        "updated": src_date,
+                    })
+                    used_names.add(it["name"])
+                    idx += 1
+                    extra += 1
+                    added_this_cat += 1
+            else:
+                print(f"  [WARNING] 数据源陈旧 | 农业农村局·{src['category']}：栏目里没有文章")
         except Exception as e:
             print(f"  [error] {src['category']} 抓取失败: {e}")
+
+        if added_this_cat == 0 and old_items:
+            inherited = 0
+            for old_it in old_items:
+                if old_it.get("source") != "农业农村局·批发" or old_it.get("category") != src["category"]:
+                    continue
+                nm = old_it.get("name")
+                if not nm or nm in used_names:
+                    continue
+                cp = dict(old_it)
+                cp["id"] = idx
+                idx += 1
+                items.append(cp)
+                used_names.add(nm)
+                inherited += 1
+            if inherited:
+                LAST_FALLBACK_SOURCES.append(f"农业农村局·{src['category']}")
+                extra += inherited
+                print(f"  [保底] 农业农村局·{src['category']}抓取失败，从旧 {DATA_FILE} 继承 {inherited} 种")
+        print(f"  {src['category']}: 当前累计补充 {extra} 种")
 
     # ===== 3. 商务局周报（正文已图片化，解析器保留待其恢复）=====
     print("[抓取] 武汉市商务局 · 周报 ...")
@@ -1057,6 +1306,7 @@ def full_fetch():
                         h, hkind = hist_from_index(it["price"], ratio), "index"
                     else:
                         h, hkind = blank_history(), "none"   # 无指数可用 → 留空
+                    obs_w = sum(1 for v in h if v is not None)
                     items.append({
                         "id": idx,
                         "name": it["name"],
@@ -1069,12 +1319,12 @@ def full_fetch():
                         "storeName": "",
                         "yearPosition": year_position(h, it["price"]),
                         "history": h,
-                        "historyDates": dates,
+                        "historyDates": dates or dates_ending(WEEKS, sw["date"] or latest),
                         "historyKind": hkind,
                         "historyReal": False,
                         "prevObs": None,
                         "prevObsAge": None,
-                        "obsWeeks": 52,
+                        "obsWeeks": obs_w,
                         "source": "商务局·周报",
                         # 一律 ISO 日期：数据日取标题里的区间右端，比 URL 发布日更准
                         "updated": sw["date"] or latest,
@@ -1087,14 +1337,13 @@ def full_fetch():
 
     # ===== 4. 参考源：全国口径（水果 + 全国均价基准）=====
     # 放在本地源之后：重名时以本地实测为准（本地零售口径更贴近菜篮子）
-    items, idx = add_reference(items, idx)
+    items, idx = add_reference(items, idx, old_items=old_items)
 
-    # 发改委不可达时（GitHub 机器连不上裸 IP，是常态而非故障），
-    # 把上一份 data.json 里的发改委品种原样继承过来，
-    # 避免一次「降级成功」的全量把真实 52 周历史和商超价整体冲掉。
+    # 兜底保险（理论上上面已先恢复）
     if not any(it.get("source") == LOCAL_SOURCE_NAME for it in items):
         kept = restore_fgj_items(items)
         if kept:
+            LAST_FALLBACK_SOURCES.append(LOCAL_SOURCE_NAME)
             print(f"  [保底] 发改委不可达，从旧 {DATA_FILE} 继承 {kept} 个品种（含真实历史/商超价）")
 
     if not items:
@@ -1155,7 +1404,7 @@ def finalize_history(items):
         dts = it.get("historyDates") or []
         if len(dts) != len(h) or any(d is None for d in dts):
             dts = dates_ending(len(h), it.get("updated")
-                               or datetime.now().strftime("%Y-%m-%d"))
+                               or _now_cst().strftime("%Y-%m-%d"))
         it["historyDates"] = dts
         if not it.get("historyKind"):
             if it.get("historyReal"):
@@ -1179,7 +1428,7 @@ def save_items(items, tag=""):
     tmp_file = DATA_FILE + ".tmp"
     try:
         with open(tmp_file, "w", encoding="utf-8") as f:
-            json.dump(items, f, ensure_ascii=False, indent=2)
+            json.dump(items, f, ensure_ascii=False, indent=2, allow_nan=False)
         os.replace(tmp_file, DATA_FILE)
     except Exception:
         try:
@@ -1211,12 +1460,10 @@ def append_price(it, price, date_str, gap_weeks=1):
     - historyDates 与 history 同步右移，保证日期和价格永不错位
     返回 True 表示已更新，False 表示被健康检查拦下。
     """
-    try:
-        price = round(float(price), 2)
-    except (TypeError, ValueError):
+    p = _finite_pos(price)
+    if p is None:
         return False
-    if not price or price <= 0 or price > 10000:
-        return False
+    price = round(p, 2)
 
     # 必须保留 None（断档占位）。原来这里用 isinstance(v, (int, float)) 过滤，
     # 会把 null 全部剔除、序列被压缩变短，与 historyDates 整体错位。
@@ -1283,7 +1530,7 @@ def price_sane(old, new, gap_weeks):
 def weeks_since(date_str):
     """距今天几周（解析失败按 0 处理，不影响主流程）。"""
     try:
-        return max(0, (datetime.now() - datetime.strptime(date_str, "%Y-%m-%d")).days / 7)
+        return max(0, (_now_cst() - datetime.strptime(date_str, "%Y-%m-%d")).days / 7)
     except Exception:
         return 0
 
@@ -1356,7 +1603,7 @@ def daily_update():
         print("  [warn] 发改委今日不可达（境外服务器常态），该部分品种保留上次数据")
 
     if not latest:
-        latest = datetime.now().strftime("%Y-%m-%d")
+        latest = _now_cst().strftime("%Y-%m-%d")
 
     # -------- 1b. 商超快照（与发改委每日均价表相互独立）--------
     # 与 full 模式同一口径：两店比价取最低，storeName 记该店，价格相同中百优先。
@@ -1521,7 +1768,7 @@ def refresh_reference(items):
     if CITY.get("use_xinfadi"):
         print("[抓取] 新发地 · 最新一天 ...")
         try:
-            day, snap = xinfadi.day_snapshot(datetime.now().strftime("%Y-%m-%d"))
+            day, snap = xinfadi.day_snapshot(_now_cst().strftime("%Y-%m-%d"))
             if day:
                 for key, price in snap.items():
                     it = by_name.get(xinfadi.variety_map.display_of(key))

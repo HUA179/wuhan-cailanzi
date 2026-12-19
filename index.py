@@ -23,12 +23,14 @@
 import base64
 import hashlib
 import json
+import math
 import os
 import shutil
 import sys
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timedelta, timezone
 
 CODE_DIR = os.path.dirname(os.path.abspath(__file__))
 WORK_DIR = "/tmp/cailanzi"
@@ -42,6 +44,32 @@ API = "https://api.github.com/repos/%s/contents/%s" % (GH_REPO, GH_PATH)
 # 产出校验阈值：低于这个条数说明抓取链路出了问题，宁可本次失败也不覆盖线上
 MIN_ITEMS = 100
 MIN_REAL = 30
+MIN_BY_SOURCE = {
+    "武汉市发改委": 30,
+    "农业农村局·批发": 80,
+    "全国参考": 15,
+    "新发地·批发": 3,
+}
+MIN_NYNCJ_NON_BLANK = 50
+
+# 本次运行的远端拉取状态（防 use_bundled 旧包与降级继承叠加回滚线上）
+_PULL_WAS_REMOTE = False
+_REMOTE_MAX_UPDATED = ""
+_CST = timezone(timedelta(hours=8))
+_NON_RETRYABLE_HTTP = (400, 401, 403, 404, 409, 422)
+
+
+def _now_cst():
+    return datetime.now(_CST).replace(tzinfo=None)
+
+
+def _max_updated_of(items):
+    best = ""
+    for it in items or []:
+        u = str(it.get("updated") or "")[:10]
+        if len(u) == 10 and u > best:
+            best = u
+    return best
 
 
 def _gh(url, method="GET", payload=None, retries=3):
@@ -60,8 +88,15 @@ def _gh(url, method="GET", payload=None, retries=3):
             with urllib.request.urlopen(req, timeout=30) as r:
                 return json.loads(r.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
-            # 404 = 文件不存在，交给调用方处理，重试没有意义
-            if e.code == 404:
+            # 不可重试状态码（400/401/403/404/409/422）保留原始 HTTPError 直接抛出：
+            #   - 401/403：令牌失效/权限不足，重试无意义，必须醒目报错；
+            #   - 404：文件不存在，交给调用方；
+            #   - 409/422：sha 过期，交给 push_data_json 重取一次再推。
+            if e.code in (401, 403):
+                print("[gh] [FATAL] GitHub 认证/权限失败 HTTP %s %s（请检查 GH_TOKEN 是否过期或权限不足）"
+                      % (e.code, e.reason))
+                raise
+            if e.code in _NON_RETRYABLE_HTTP:
                 raise
             last_err = "HTTP %s %s" % (e.code, e.reason)
             print("[gh] %s，第 %d 次失败" % (last_err, i + 1))
@@ -93,6 +128,9 @@ def use_bundled(reason):
 
 def pull_data_json():
     """拉远端最新 data.json 作为基准，返回文件 sha。"""
+    global _PULL_WAS_REMOTE, _REMOTE_MAX_UPDATED
+    _PULL_WAS_REMOTE = False
+    _REMOTE_MAX_UPDATED = ""
     try:
         info = _gh("%s?ref=%s" % (API, GH_BRANCH))
     except urllib.error.HTTPError as e:
@@ -104,7 +142,13 @@ def pull_data_json():
     raw = base64.b64decode(info["content"])
     with open(os.path.join(WORK_DIR, GH_PATH), "wb") as f:
         f.write(raw)
-    print("[pull] 已拉取远端 data.json，%d 字节，sha=%s" % (len(raw), info["sha"][:8]))
+    _PULL_WAS_REMOTE = True
+    try:
+        _REMOTE_MAX_UPDATED = _max_updated_of(json.loads(raw.decode("utf-8")))
+    except Exception:
+        _REMOTE_MAX_UPDATED = ""
+    print("[pull] 已拉取远端 data.json，%d 字节，sha=%s，maxUpdated=%s"
+          % (len(raw), info["sha"][:8], _REMOTE_MAX_UPDATED or "-"))
     return info["sha"]
 
 
@@ -145,7 +189,7 @@ def push_data_json(sha):
 
     local_sha = blob_sha(raw)
     payload = {
-        "message": "chore: SCF 全量更新菜价 %s" % time.strftime("%Y-%m-%d %H:%M"),
+        "message": "chore: SCF 全量更新菜价 %s" % _now_cst().strftime("%Y-%m-%d %H:%M"),
         "content": base64.b64encode(raw).decode("ascii"),
         "branch": GH_BRANCH,
     }
@@ -187,14 +231,36 @@ def verify(local_path):
     dated = sum(1 for i in items if i.get("historyDates"))
     bad_len = sum(1 for i in items
                   if len(i.get("historyDates") or []) != len(i.get("history") or []))
-    print("[check] %d 条 | historyReal %d | 有日期轴 %d | 日期与价格不等长 %d"
-          % (n, real, dated, bad_len))
+    by_source = {}
+    nyncj_non_blank = 0
+    bad_price = []
+    for it in items:
+        src = it.get("source") or ""
+        by_source[src] = by_source.get(src, 0) + 1
+        if src == "农业农村局·批发" and any(v is not None for v in (it.get("history") or [])):
+            nyncj_non_blank += 1
+        cp = it.get("currentPrice")
+        if not isinstance(cp, (int, float)) or not math.isfinite(cp) or cp <= 0:
+            bad_price.append(it.get("name"))
 
+    print("[check] %d 条 | historyReal %d | 有日期轴 %d | 日期与价格不等长 %d | 农业局非空历史 %d"
+          % (n, real, dated, bad_len, nyncj_non_blank))
+    print("[check] 分源条数: %s" % by_source)
+
+    if bad_price:
+        raise RuntimeError("存在非法 currentPrice（%s），放弃推送" % "、".join(str(x) for x in bad_price[:5]))
     if n < MIN_ITEMS:
         raise RuntimeError("产出只有 %d 条（阈值 %d），明显异常，放弃推送" % (n, MIN_ITEMS))
     if real < MIN_REAL:
         raise RuntimeError("真实历史仅 %d 条（阈值 %d），发改委大概率没抓到，放弃推送"
                            % (real, MIN_REAL))
+    for src, floor in MIN_BY_SOURCE.items():
+        got = by_source.get(src, 0)
+        if got < floor:
+            raise RuntimeError("来源「%s」仅 %d 条（下限 %d），放弃推送" % (src, got, floor))
+    if nyncj_non_blank < MIN_NYNCJ_NON_BLANK:
+        raise RuntimeError("农业农村局非空历史仅 %d 条（下限 %d），疑似降级清空，放弃推送"
+                           % (nyncj_non_blank, MIN_NYNCJ_NON_BLANK))
     if dated < n:
         raise RuntimeError("%d 条缺 historyDates，放弃推送" % (n - dated))
     if bad_len:
@@ -202,10 +268,29 @@ def verify(local_path):
     return n, real
 
 
+def guard_against_rollback(local_path, fallback_sources):
+    """防旧包兜底与降级继承叠加把旧数据回滚上线。"""
+    if fallback_sources and not _PULL_WAS_REMOTE:
+        raise RuntimeError(
+            "未拉取到远端基准（使用了包内旧快照）且本轮触发了降级继承 %s，中止推送以防回滚线上"
+            % fallback_sources
+        )
+    if _REMOTE_MAX_UPDATED:
+        with open(local_path, encoding="utf-8") as f:
+            items = json.load(f)
+        cur_max = _max_updated_of(items)
+        if cur_max and cur_max < _REMOTE_MAX_UPDATED:
+            raise RuntimeError(
+                "产出最新日期 %s 早于远端基准 %s，中止推送以防回滚线上"
+                % (cur_max, _REMOTE_MAX_UPDATED)
+            )
+
+
 def main_handler(event, context):
     os.makedirs(WORK_DIR, exist_ok=True)
     os.chdir(WORK_DIR)                 # fetch_data 写相对路径 data.json，落到 /tmp
-    sys.path.insert(0, CODE_DIR)
+    if CODE_DIR not in sys.path:
+        sys.path.insert(0, CODE_DIR)
 
     print("=== SCF 全量抓取开始 ===")
     if not GH_TOKEN:
@@ -221,6 +306,7 @@ def main_handler(event, context):
         raise RuntimeError("full_fetch 没有产出 data.json，放弃推送")
 
     n, real = verify(local)
+    guard_against_rollback(local, getattr(fetch_data, "LAST_FALLBACK_SOURCES", []))
     pushed = push_data_json(sha)
     print("=== SCF 全量抓取完成 ===")
     return {"ok": True, "items": n, "historyReal": real, "pushed": pushed}
@@ -232,7 +318,8 @@ if __name__ == "__main__":
     if "--dry" in sys.argv:
         os.makedirs(WORK_DIR, exist_ok=True)
         os.chdir(WORK_DIR)
-        sys.path.insert(0, CODE_DIR)
+        if CODE_DIR not in sys.path:
+            sys.path.insert(0, CODE_DIR)
         import fetch_data
         fetch_data.full_fetch()
         verify(os.path.join(WORK_DIR, GH_PATH))

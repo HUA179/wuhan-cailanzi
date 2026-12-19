@@ -254,5 +254,291 @@ class TestFetchLogic(unittest.TestCase):
         self.assertEqual(item["updated"], "2026-10-20")
 
 
+# ---------------------------------------------------------------- 第一批 P0 止损回归
+
+class TestBatch1Resilience(unittest.TestCase):
+    def _make_old_fixture(self):
+        import fetch_data
+        dates = fetch_data.dates_ending(52, "2026-12-18")
+        # 构造 10 周以上发改委真实历史（满足 build_cat_index >= 8 锚点）
+        fgj_hist = [round(3.0 + (i % 5) * 0.2, 2) for i in range(52)]
+        items = [
+            {
+                "id": 1,
+                "name": "花菜",
+                "rawName": "花菜",
+                "pinyin": "hc",
+                "category": "蔬菜",
+                "unit": "500g",
+                "currentPrice": fgj_hist[-1],
+                "supermarketPrice": 4.2,
+                "storeName": "中百仓储",
+                "yearPosition": 50,
+                "history": list(fgj_hist),
+                "historyDates": list(dates),
+                "historyKind": "real",
+                "historyReal": True,
+                "prevObs": fgj_hist[-2],
+                "prevObsAge": 1,
+                "obsWeeks": 52,
+                "source": fetch_data.LOCAL_SOURCE_NAME,
+                "updated": "2026-12-18",
+            },
+            {
+                "id": 2,
+                "name": "猪五花肉",
+                "rawName": "猪五花肉",
+                "pinyin": "zwhr",
+                "category": "肉禽蛋",
+                "unit": "500g",
+                "currentPrice": 10.98,
+                "supermarketPrice": 10.98,
+                "storeName": "中百仓储",
+                "yearPosition": None,
+                "history": [None] * 51 + [10.98],
+                "historyDates": list(dates),
+                "historyKind": "none",
+                "historyReal": False,
+                "prevObs": None,
+                "prevObsAge": None,
+                "obsWeeks": 1,
+                "source": fetch_data.SUPER_EXTRA.get("source") or "发改委·商超",
+                "updated": "2026-12-16",
+            },
+            {
+                "id": 3,
+                "name": "豇豆",
+                "rawName": "豇豆",
+                "pinyin": "jd",
+                "category": "蔬菜",
+                "unit": "500g",
+                "currentPrice": 4.0,
+                "supermarketPrice": None,
+                "storeName": "",
+                "yearPosition": 50,
+                "history": [round(4.0, 2)] * 52,
+                "historyDates": list(dates),
+                "historyKind": "index",
+                "historyReal": False,
+                "prevObs": None,
+                "prevObsAge": None,
+                "obsWeeks": 52,
+                "source": "农业农村局·批发",
+                "updated": "2026-12-18",
+            },
+        ]
+        # 补足全国参考与新发地旧数据
+        items.append({
+            "id": 4, "name": "全国猪肉", "rawName": "全国猪肉", "pinyin": "qgzr",
+            "category": "肉禽蛋", "unit": "kg", "unitLabel": "元/公斤",
+            "currentPrice": 15.38, "supermarketPrice": None, "storeName": "",
+            "yearPosition": 50, "history": [15.0] * 52, "historyDates": list(dates),
+            "historyKind": "real", "historyReal": True, "prevObs": 15.0,
+            "prevObsAge": 1, "obsWeeks": 52, "source": "全国参考", "updated": "2026-12-07",
+        })
+        items.append({
+            "id": 5, "name": "苹果", "rawName": "苹果", "pinyin": "pg",
+            "category": "水果", "unit": "kg", "unitLabel": "元/公斤",
+            "currentPrice": 6.3, "supermarketPrice": None, "storeName": "",
+            "yearPosition": 50, "history": [6.0] * 52, "historyDates": list(dates),
+            "historyKind": "real", "historyReal": True, "prevObs": 6.0,
+            "prevObsAge": 1, "obsWeeks": 52, "source": "新发地·批发", "updated": "2026-12-17",
+        })
+        return items, dates
+
+    def test_full_fetch_single_week_none_does_not_crash(self):
+        import json
+        import tempfile
+        from unittest import mock
+        import fetch_data
+
+        with tempfile.TemporaryDirectory() as td:
+            out_file = os.path.join(td, "data.json")
+            probe_date = "2026-12-18"
+            probe_rows = {"花菜": {"avg": 3.8, "max": 4.0, "min": 3.5, "unit": "元/500g", "spec": ""}}
+
+            def fake_daily(d):
+                # 模拟中间某一周返回 None（网络超时）
+                if d == "2026-10-02":
+                    return None
+                return {"花菜": {"avg": 3.5, "max": 4.0, "min": 3.0, "unit": "元/500g", "spec": ""}}
+
+            def fake_latest():
+                fetch_data._LAST_FGJ_PROBE = (probe_date, probe_rows)
+                return probe_date
+
+            with mock.patch.object(fetch_data, "DATA_FILE", out_file), \
+                 mock.patch.object(fetch_data, "fgj_latest_date", side_effect=fake_latest), \
+                 mock.patch.object(fetch_data, "fgj_daily", side_effect=fake_daily), \
+                 mock.patch.object(fetch_data, "fgj_supermarkets", return_value=[]), \
+                 mock.patch.object(fetch_data, "latest_article_urls", return_value=[]), \
+                 mock.patch.object(fetch_data, "sw_fetch", return_value={"ok": False, "date": None, "rows": {}, "reason": "图", "url": "", "title": ""}), \
+                 mock.patch.object(fetch_data, "add_reference", side_effect=lambda items, idx, old_items=None: (items, idx)):
+                fetch_data.full_fetch()
+
+            saved = json.load(open(out_file, encoding="utf-8"))
+            cauli = next(x for x in saved if x["name"] == "花菜")
+            self.assertEqual(cauli["currentPrice"], 3.8)
+            self.assertEqual(cauli["obsWeeks"], 51)
+            self.assertIn(None, cauli["history"])
+
+    def test_fgj_unreachable_restores_first_and_keeps_nyncj_history_and_super(self):
+        import io
+        import json
+        import tempfile
+        from contextlib import redirect_stdout
+        from unittest import mock
+        import fetch_data
+
+        old_items, _dates = self._make_old_fixture()
+        with tempfile.TemporaryDirectory() as td:
+            out_file = os.path.join(td, "data.json")
+            with open(out_file, "w", encoding="utf-8") as f:
+                json.dump(old_items, f, ensure_ascii=False)
+
+            # 模拟农业局原始表含同名「花菜」（批发价 1.5），以及独有「小白菜」（批发价 2.2）
+            # 文章日期故意设为 2026-12-01（陈旧 > 3 天），验证 full_fetch 打印 WARNING 但不丢弃且写文章真实日期
+            def fake_urls(col, take, base=None):
+                if "scpfjg" in col:
+                    return ["https://nyncj.wuhan.gov.cn/zwgk_25/202612/t20261201_100.shtml"]
+                return []
+
+            def fake_parse(url):
+                return [{"name": "花菜", "price": 1.5}, {"name": "小白菜", "price": 2.2}]
+
+            buf = io.StringIO()
+            with mock.patch.object(fetch_data, "DATA_FILE", out_file), \
+                 mock.patch.object(fetch_data, "fgj_latest_date", return_value=None), \
+                 mock.patch.object(fetch_data, "latest_article_urls", side_effect=fake_urls), \
+                 mock.patch.object(fetch_data, "parse_price_table", side_effect=fake_parse), \
+                 mock.patch.object(fetch_data, "sw_fetch", return_value={"ok": False, "date": None, "rows": {}, "reason": "图", "url": "", "title": ""}), \
+                 mock.patch.object(fetch_data.agri_national, "collect", side_effect=RuntimeError("boom")), \
+                 mock.patch.object(fetch_data.xinfadi, "collect", side_effect=RuntimeError("boom")), \
+                 redirect_stdout(buf):
+                fetch_data.full_fetch()
+
+            log_txt = buf.getvalue()
+            self.assertIn("[WARNING] 数据源陈旧 | 农业农村局·蔬菜", log_txt)
+            saved = json.load(open(out_file, encoding="utf-8"))
+            by_name = {x["name"]: x for x in saved}
+            # 重名「花菜」必须保留发改委零售价，绝不能被批发价 1.5 覆写
+            self.assertEqual(by_name["花菜"]["source"], fetch_data.LOCAL_SOURCE_NAME)
+            self.assertEqual(by_name["花菜"]["currentPrice"], old_items[0]["currentPrice"])
+            # 猪五花肉商超快照不丢
+            self.assertIn("猪五花肉", by_name)
+            self.assertEqual(by_name["猪五花肉"]["source"], "发改委·商超")
+            # 小白菜入库且保留反算的分类指数历史（非全空）、真实文章日期、真实 obsWeeks
+            self.assertIn("小白菜", by_name)
+            self.assertEqual(by_name["小白菜"]["updated"], "2026-12-01")
+            self.assertEqual(by_name["小白菜"]["historyKind"], "index")
+            self.assertEqual(by_name["小白菜"]["obsWeeks"], sum(1 for v in by_name["小白菜"]["history"] if v is not None))
+            # 失败的全国参考与新发地已从旧基准继承
+            self.assertIn("全国猪肉", by_name)
+            self.assertIn("苹果", by_name)
+            self.assertIn("全国参考", fetch_data.LAST_FALLBACK_SOURCES)
+            self.assertIn("新发地·批发", fetch_data.LAST_FALLBACK_SOURCES)
+
+    def test_save_items_rejects_nan(self):
+        import tempfile
+        from unittest import mock
+        import fetch_data
+
+        with tempfile.TemporaryDirectory() as td:
+            out_file = os.path.join(td, "data.json")
+            bad = [{
+                "id": 1, "name": "脏菜", "category": "蔬菜",
+                "currentPrice": float("nan"), "history": [1.0] * 52,
+                "historyDates": fetch_data.dates_ending(52, "2026-12-18"),
+                "historyKind": "real", "historyReal": True, "updated": "2026-12-18",
+            }]
+            with mock.patch.object(fetch_data, "DATA_FILE", out_file):
+                with self.assertRaises(ValueError):
+                    fetch_data.save_items(bad, tag="测试")
+
+    def test_index_gh_401_no_retry_and_409_refreshes_sha(self):
+        import io
+        import json
+        import tempfile
+        import urllib.error
+        from unittest import mock
+        import index as scf_index
+
+        def make_http_err(code, msg):
+            return urllib.error.HTTPError("https://api.github.com/test", code, msg, {}, io.BytesIO(b""))
+
+        with mock.patch.object(scf_index, "GH_TOKEN", "dummy"), \
+             mock.patch.object(scf_index.urllib.request, "urlopen", side_effect=make_http_err(401, "Unauthorized")) as m_open:
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                scf_index._gh("https://api.github.com/test", retries=3)
+            self.assertEqual(ctx.exception.code, 401)
+            self.assertEqual(m_open.call_count, 1)
+
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "data.json")
+            with open(p, "wb") as f:
+                f.write(b'[{"a":1}]')
+            calls = []
+
+            def fake_gh(url, method="GET", payload=None, retries=3):
+                calls.append((method, (payload or {}).get("sha")))
+                if method == "PUT" and len(calls) == 1:
+                    raise make_http_err(409, "Conflict")
+                if method == "GET":
+                    return {"sha": "freshsha123456"}
+                return {"content": {"sha": "newsha123456"}}
+
+            with mock.patch.object(scf_index, "WORK_DIR", td), \
+                 mock.patch.object(scf_index, "_gh", side_effect=fake_gh):
+                pushed = scf_index.push_data_json("oldsha")
+            self.assertTrue(pushed)
+            self.assertEqual(calls, [("PUT", "oldsha"), ("GET", None), ("PUT", "freshsha123456")])
+
+    def test_index_verify_per_source_and_rollback_guard(self):
+        import json
+        import tempfile
+        from unittest import mock
+        import index as scf_index
+
+        dates = ["2026-12-18"] * 52
+
+        def mk(src, n, real=False, blank=False):
+            return [{
+                "name": f"{src}-{i}",
+                "source": src,
+                "currentPrice": 5.0,
+                "history": [None] * 52 if blank else [5.0] * 52,
+                "historyDates": dates,
+                "historyReal": real,
+                "updated": "2026-12-18",
+            } for i in range(n)]
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1) 缺全国参考应被分源下限拦截
+            p1 = os.path.join(td, "d1.json")
+            data1 = mk("武汉市发改委", 40, real=True) + mk("农业农村局·批发", 100) + mk("新发地·批发", 4, real=True)
+            json.dump(data1, open(p1, "w", encoding="utf-8"), ensure_ascii=False)
+            with self.assertRaises(RuntimeError):
+                scf_index.verify(p1)
+
+            # 2) 农业局全部空白历史应被拦截
+            p2 = os.path.join(td, "d2.json")
+            data2 = mk("武汉市发改委", 40, real=True) + mk("农业农村局·批发", 100, blank=True) + mk("全国参考", 17, real=True) + mk("新发地·批发", 4, real=True)
+            json.dump(data2, open(p2, "w", encoding="utf-8"), ensure_ascii=False)
+            with self.assertRaises(RuntimeError):
+                scf_index.verify(p2)
+
+            # 3) 正常数据通过 verify
+            p3 = os.path.join(td, "d3.json")
+            data3 = mk("武汉市发改委", 40, real=True) + mk("农业农村局·批发", 100) + mk("全国参考", 17, real=True) + mk("新发地·批发", 4, real=True)
+            json.dump(data3, open(p3, "w", encoding="utf-8"), ensure_ascii=False)
+            self.assertEqual(scf_index.verify(p3), (161, 61))
+
+            # 4) use_bundled + 降级继承必须拦截防回滚
+            with mock.patch.object(scf_index, "_PULL_WAS_REMOTE", False), \
+                 mock.patch.object(scf_index, "_REMOTE_MAX_UPDATED", ""):
+                with self.assertRaises(RuntimeError):
+                    scf_index.guard_against_rollback(p3, ["全国参考"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

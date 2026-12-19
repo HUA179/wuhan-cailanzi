@@ -20,8 +20,10 @@
 一次请求可以覆盖 4 天区间（返回体按 pubDate 分组），所以 52 周历史只需 52 次请求。
 """
 
+import math
 import statistics
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
@@ -55,19 +57,34 @@ def _sess():
     return s
 
 
-def fetch_range(start, end, limit=5000):
-    """拉 [start, end] 区间的原始报价行（全部品类）。失败抛异常。"""
-    payload = {"limit": limit, "current": 1, "prodName": "",
-               "pubDateStartTime": start, "pubDateEndTime": end}
-    last = None
-    for i in range(RETRY + 1):
+def fetch_range(start, end, limit=5000, max_pages=4):
+    """拉 [start, end] 区间的原始报价行（全部品类）；超过单页 limit 自动翻页。失败抛异常。"""
+    rows = []
+    for page in range(1, max_pages + 1):
+        payload = {"limit": limit, "current": page, "prodName": "",
+                   "pubDateStartTime": start, "pubDateEndTime": end}
+        last = None
+        data = None
+        for i in range(RETRY + 1):
+            try:
+                r = _sess().post(URL, data=payload, timeout=TIMEOUT)
+                data = r.json()
+                break
+            except Exception as e:
+                last = "%s: %s" % (type(e).__name__, e)
+                if i < RETRY:
+                    time.sleep(1.0 * (i + 1))
+        if data is None:
+            raise RuntimeError("新发地 %s~%s 第 %d 页请求失败（%s）" % (start, end, page, last))
+        batch = data.get("list") or []
+        rows.extend(batch)
         try:
-            r = _sess().post(URL, data=payload, timeout=TIMEOUT)
-            j = r.json()
-            return j.get("list") or []
-        except Exception as e:
-            last = "%s: %s" % (type(e).__name__, e)
-    raise RuntimeError("新发地 %s~%s 请求失败（%s）" % (start, end, last))
+            total = int(data.get("count") or 0)
+        except (TypeError, ValueError):
+            total = 0
+        if not batch or len(rows) >= total or len(batch) < limit:
+            break
+    return rows
 
 
 def aggregate(rows):
@@ -95,7 +112,7 @@ def aggregate(rows):
             price = float(r.get("avgPrice"))
         except (TypeError, ValueError):
             continue
-        if price <= 0 or price > 500:
+        if not math.isfinite(price) or price <= 0 or price > 500:
             continue
         # 新发地报的是元/斤（unitInfo 为空的实测也是斤价），统一 ×2 转元/公斤
         kg = round(price * 2, 2)
@@ -111,10 +128,30 @@ def _date_of(row):
     return (row.get("pubDate") or "")[:10]
 
 
+def _merge_window_days(by_date):
+    """
+    在多日窗口内（按日期降序）逐品类取最近一天有效报价，避免当天缺某单一水果时丢点。
+    返回 (最新有效日, {key: price}, 合并未映射字典)。
+    """
+    merged = {}
+    unm_total = {}
+    latest_day = None
+    for d in sorted(by_date, reverse=True):
+        agg, unm = aggregate(by_date[d])
+        for k, v in unm.items():
+            unm_total[k] = unm_total.get(k, 0) + v
+        if agg and latest_day is None:
+            latest_day = d
+        for k, v in agg.items():
+            if k not in merged:
+                merged[k] = v["price"]
+    return latest_day, merged, unm_total
+
+
 def day_snapshot(target, rows=None):
     """
-    取 target 当天（找不到就往前 3 天内最近一天）的品类聚合价。
-    返回 (实际日期, {key: price})；完全没数据返回 (None, {})。
+    取 target 当天（逐品类回溯最近 3 天）的品类聚合价。
+    返回 (实际最新日期, {key: price})；完全没数据返回 (None, {})。
     """
     if rows is None:
         start = (datetime.strptime(target, "%Y-%m-%d")
@@ -126,10 +163,9 @@ def day_snapshot(target, rows=None):
         if d:
             by_date.setdefault(d, []).append(r)
 
-    for d in sorted(by_date, reverse=True):
-        agg, _ = aggregate(by_date[d])
-        if agg:
-            return d, {k: v["price"] for k, v in agg.items()}
+    latest_day, merged, _ = _merge_window_days(by_date)
+    if merged:
+        return latest_day, merged
     return None, {}
 
 
@@ -160,17 +196,20 @@ def collect(weeks=52, log=print):
 
     def work(d):
         start = (datetime.strptime(d, "%Y-%m-%d") - timedelta(days=TOL_DAYS)).strftime("%Y-%m-%d")
-        rows = fetch_range(start, d)
+        try:
+            rows = fetch_range(start, d)
+        except Exception as e:
+            log("  [warn] 新发地 %s 窗口失败（留空不中断）: %s" % (d, e))
+            return d, None, {}, {}
         by_date = {}
         for r in rows:
             dd = _date_of(r)
             if dd:
                 by_date.setdefault(dd, []).append(r)
-        for dd in sorted(by_date, reverse=True):
-            agg, unm = aggregate(by_date[dd])
-            if agg:
-                return d, dd, {k: v["price"] for k, v in agg.items()}, unm
-        return d, None, {}, {}
+        actual_day, merged, unm = _merge_window_days(by_date)
+        if merged:
+            return d, actual_day, merged, unm
+        return d, None, {}, unm
 
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
         for d, actual, snap2, unm in ex.map(work, todo):

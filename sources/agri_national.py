@@ -29,8 +29,10 @@
     · 单位本来就叫元/公斤，不做任何换算。
 """
 
+import math
 import re
 import threading
+import time
 from datetime import datetime, timedelta
 
 import requests
@@ -113,6 +115,7 @@ def _post(path, body=None, params=None, timeout=TIMEOUT, retries=RETRY):
             last = "%s: %s" % (type(e).__name__, e)
             if i == retries:
                 break
+            time.sleep(1.0 * (i + 1))
     raise RuntimeError("%s 连续 %d 次失败（%s）" % (path, retries + 1, last))
 
 
@@ -162,12 +165,12 @@ def parse_fruit_table(html):
     return {}
 
 
-def fetch_weekly_rows(page_size=300):
+def fetch_weekly_rows(page_size=120):
     """
-    拉全部周报（一次请求，246 期），返回按日期**降序**的 [{date, content}]。
+    拉最近周报（默认 120 期，够覆盖 52 周 + 停更余量），返回按日期**降序**的 [{date, content}]。
 
     只做元数据整理，不解析表5 —— 解析哪几期由 collect() 按需决定，
-    避免为了 52 周数据把 246 份 HTML 全嚼一遍。
+    避免为了 52 周数据把全部历史 HTML 全嚼一遍。
     """
     content = _post("/api/farmWeekly/pageList", params={"pageNum": 1, "pageSize": page_size})
     rows = content.get("list") or []
@@ -220,8 +223,26 @@ def parse_daily_row(row):
                 v = float(val)
             except (TypeError, ValueError):
                 continue
-            if 0 < v < 1000:
+            if math.isfinite(v) and 0 < v < 1000:
                 out[key][name] = round(v, 2)
+        # 精确兜底：若原文措辞含前导词或省去「平均」二字，按已知品种名再匹配一次
+        for display, _cat, f_key in DAILY_ITEMS:
+            if f_key != key:
+                continue
+            target_name = display.replace("全国", "")
+            if target_name in out[key]:
+                continue
+            m_fb = re.search(
+                re.escape(target_name) + r"(?:平均价格为|价格为|均价为|平均价为|为)?\s*([\d.]+)\s*元/公斤",
+                txt,
+            )
+            if m_fb:
+                try:
+                    vf = float(m_fb.group(1))
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(vf) and 0 < vf < 1000:
+                    out[key][target_name] = round(vf, 2)
     return out
 
 
@@ -284,36 +305,35 @@ def _covered(parsed_dates, dates, tol=3):
 
 def collect(weeks=52, daily_days=430, log=print):
     """
-    抓全国参考数据，返回：
+    抓全国参考数据，周报（6 种水果）与日报（11 项全国均价基准）使用各自独立的时间轴与 latest，
+    避免周报滞后把每天更新的日报锁死在旧日期。
+
+    返回：
         {
-          "dates": [52 个周网格日期],
-          "latest": "2026-10-12",
-          "series": {显示名: {"category":..., "values":[52]} },
+          "dates": [周报 52 周网格],
+          "latest": "周报与日报中较新的日期",
+          "weekly_latest": "...",
+          "daily_latest": "...",
+          "series": {显示名: {"category":..., "values":[52], "obs":..., "dates":[52], "latest":..., "granularity":...} },
           "stats": {...}
         }
-    series 里的 values 与 dates 一一对应，缺数据的位置是 None。
+    series 里的 values 与其自身 dates 一一对应，缺数据的位置是 None。
     """
-    result = {"dates": [], "latest": None, "series": {}, "stats": {}}
+    result = {"dates": [], "latest": None, "weekly_latest": None, "daily_latest": None, "series": {}, "stats": {}}
 
-    rows = fetch_weekly_rows()
+    rows = fetch_weekly_rows(page_size=max(weeks + 40, 120))
     if not rows:
         raise RuntimeError("周报接口没返回任何期数")
-    latest = rows[0]["date"]
-    dates = _grid(latest, weeks)
-    result["dates"] = dates
-    result["latest"] = latest
 
-    # 从最新往回解析，凑满 52 个网格点就停（历史期数里表格结构可能有变化，
-    # 没必要为了窗口外的数据把 246 份 HTML 全解析一遍）
+    # 从最新往回解析，凑满 52 个网格点就停；周报锚点取最新一期【成功解析出表5】的日期
     parsed = []
-    # 52 个槽位正常只需约 57 期；留到 82 期是给「历史上有整月停更」留余量。
-    # 上限不能省：官方偶尔有 6 周左右漏发，凑不满时会一路嚼到底，纯属浪费时间。
     cap = min(len(rows), weeks + 30)
+    prelim_dates = _grid(rows[0]["date"], weeks)
     for row in rows[:cap]:
         fruits = parse_fruit_table(row["content"])
         if fruits:
             parsed.append({"date": row["date"], "fruits": fruits})
-        if len(parsed) >= weeks and _covered([p["date"] for p in parsed], dates):
+        if len(parsed) >= weeks and _covered([p["date"] for p in parsed], prelim_dates):
             break
     parsed.sort(key=lambda x: x["date"])
 
@@ -323,20 +343,32 @@ def collect(weeks=52, daily_days=430, log=print):
     if not parsed:
         raise RuntimeError("周报一份都没解析出水果表，格式可能变了")
 
-    # 每个品种一条 (date, price) 序列，再按周网格抽样
+    weekly_latest = parsed[-1]["date"]
+    weekly_dates = _grid(weekly_latest, weeks)
+    result["dates"] = weekly_dates
+    result["weekly_latest"] = weekly_latest
+
+    # 每个水果品种一条 (date, price) 序列，按周报网格抽样
     for fruit in WEEKLY_FRUITS:
         pts = [(x["date"], x["fruits"][fruit]) for x in parsed if fruit in x["fruits"]]
-        values = [_pick(pts, d) for d in dates]
+        values = [_pick(pts, d) for d in weekly_dates]
         result["series"]["全国" + fruit] = {
             "category": "水果",
             "values": values,
             "obs": len([v for v in values if v is not None]),
+            "dates": weekly_dates,
+            "latest": weekly_latest,
+            "granularity": "weekly",
         }
 
-    # ---- 日报：全国均价基准 ----
+    # ---- 日报：独立锚定 daily[-1]["date"] ----
     daily = fetch_daily_rows(daily_days)
     log("  日报 %d 期（%s ~ %s）"
         % (len(daily), daily[0]["date"] if daily else "-", daily[-1]["date"] if daily else "-"))
+    daily_latest = daily[-1]["date"] if daily else weekly_latest
+    daily_dates = _grid(daily_latest, weeks)
+    result["daily_latest"] = daily_latest if daily else None
+    result["latest"] = max(weekly_latest, daily_latest)
 
     def day_points(field, name=None):
         pts = []
@@ -353,17 +385,22 @@ def collect(weeks=52, daily_days=430, log=print):
         else:
             # animal/aquatic 段落里的品种名和显示名对应关系：全国猪肉 → 猪肉
             pts = day_points(field, display.replace("全国", ""))
-        values = [_pick(pts, d, tol_days=4) for d in dates]
+        values = [_pick(pts, d, tol_days=4) for d in daily_dates]
         result["series"][display] = {
             "category": cat,
             "values": values,
             "obs": len([v for v in values if v is not None]),
+            "dates": daily_dates,
+            "latest": daily_latest,
+            "granularity": "daily",
         }
 
     result["stats"] = {
         "weekly_issues": len(rows),          # 站点上总共有多少期
         "weekly_parsed": len(parsed),        # 实际解析成功多少期
         "weekly_span": (parsed[0]["date"], parsed[-1]["date"]) if parsed else None,
+        "weekly_latest": weekly_latest,
         "daily_rows": len(daily),
+        "daily_latest": daily[-1]["date"] if daily else None,
     }
     return result

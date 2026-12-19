@@ -540,5 +540,103 @@ class TestBatch1Resilience(unittest.TestCase):
                     scf_index.guard_against_rollback(p3, ["全国参考"])
 
 
+class TestBatch2Sources(unittest.TestCase):
+    def test_agri_national_weekly_and_daily_independent_anchors(self):
+        from unittest import mock
+
+        weekly_rows = [
+            {"date": "2026-12-14", "content": "<p>无水果表</p>"},
+            {"date": "2026-12-07", "content": FRUIT_TABLE_HTML},
+        ]
+        daily_rows = [
+            {"date": "2026-12-18", "values": agri_national.parse_daily_row(DAILY_ROW)},
+        ]
+        with mock.patch.object(agri_national, "fetch_weekly_rows", return_value=weekly_rows), \
+             mock.patch.object(agri_national, "fetch_daily_rows", return_value=daily_rows):
+            res = agri_national.collect(weeks=5)
+
+        self.assertEqual(res["weekly_latest"], "2026-12-07")
+        self.assertEqual(res["daily_latest"], "2026-12-18")
+        self.assertEqual(res["latest"], "2026-12-18")
+        self.assertEqual(res["series"]["全国富士苹果"]["latest"], "2026-12-07")
+        self.assertEqual(res["series"]["全国富士苹果"]["dates"][-1], "2026-12-07")
+        self.assertEqual(res["series"]["全国富士苹果"]["granularity"], "weekly")
+        self.assertEqual(res["series"]["全国猪肉"]["latest"], "2026-12-18")
+        self.assertEqual(res["series"]["全国猪肉"]["dates"][-1], "2026-12-18")
+        self.assertEqual(res["series"]["全国猪肉"]["granularity"], "daily")
+
+    def test_build_ref_items_trailing_none_prev_obs_not_self(self):
+        import fetch_data
+        res = {
+            "dates": ["2026-11-30", "2026-12-07", "2026-12-14"],
+            "latest": "2026-12-14",
+            "series": {
+                "全国富士苹果": {
+                    "category": "水果",
+                    "values": [8.0, 9.0, None],
+                    "dates": ["2026-11-30", "2026-12-07", "2026-12-14"],
+                    "latest": "2026-12-14",
+                    "granularity": "weekly",
+                }
+            },
+        }
+        got = fetch_data.build_ref_items(res, "全国参考")
+        self.assertEqual(len(got), 1)
+        it = got[0]
+        self.assertEqual(it["currentPrice"], 9.0)
+        self.assertEqual(it["updated"], "2026-12-07")
+        self.assertEqual(it["prevObs"], 8.0)
+        self.assertEqual(it["prevObsAge"], 1)
+
+    def test_xinfadi_single_week_failure_does_not_abort_source(self):
+        from unittest import mock
+
+        def fake_fetch(start, end, limit=5000, max_pages=4):
+            if end == "2026-12-17":
+                return [{"prodCat": "水果", "prodName": "富士", "avgPrice": "4.0", "unitInfo": "斤", "pubDate": "2026-12-17"}]
+            raise RuntimeError("timeout")
+
+        with mock.patch.object(xinfadi, "fetch_range", side_effect=fake_fetch):
+            # 固定 day_snapshot 让 collect 从 2026-12-17 启动
+            with mock.patch.object(xinfadi, "day_snapshot", return_value=("2026-12-17", {"apple": 8.0})):
+                res = xinfadi.collect(weeks=3, log=lambda *a, **k: None)
+        self.assertEqual(res["latest"], "2026-12-17")
+        self.assertEqual(res["series"]["苹果"]["values"][-1], 8.0)
+        self.assertEqual(res["series"]["苹果"]["values"][0], None)
+        self.assertEqual(res["stats"]["weeks_hit"], 1)
+
+    def test_parse_price_table_ignores_footer_kg_word(self):
+        from bs4 import BeautifulSoup
+        from unittest import mock
+        import fetch_data
+
+        html = """
+        <html><body>
+          <div class="content">
+            <p>白沙洲农副产品批发市场价格（单位：元/500g）</p>
+            <table>
+              <tr><th>品名</th><th>大宗价</th></tr>
+              <tr><td>萝卜</td><td>1.20</td></tr>
+            </table>
+          </div>
+          <footer>相关新闻：某省公斤价格指数发布</footer>
+        </body></html>
+        """
+        with mock.patch.object(fetch_data, "get_soup", return_value=BeautifulSoup(html, "html.parser")):
+            rows = fetch_data.parse_price_table("https://nyncj.wuhan.gov.cn/t20261218_1.shtml")
+        self.assertEqual(rows, [{"name": "萝卜", "price": 1.2}])
+
+    def test_daily_parse_fallback_leading_words(self):
+        row = {
+            "daylyDate": "2026-12-18 00:00:00",
+            "animalConclusion": "今天重点监测猪肉价格为16.50元/公斤，鸡蛋10.20元/公斤。",
+            "aquaticConclusion": "白鲢鱼10.10元/公斤。",
+        }
+        v = agri_national.parse_daily_row(row)
+        self.assertEqual(v["animal"]["猪肉"], 16.5)
+        self.assertEqual(v["animal"]["鸡蛋"], 10.2)
+        self.assertEqual(v["aquatic"]["白鲢鱼"], 10.1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

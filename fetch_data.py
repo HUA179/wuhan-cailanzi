@@ -323,12 +323,19 @@ def fgj_supermarket_extras(store_prices):
     口径仍是零售价（元/500g，与主表一致），差别只是数据节奏为周更快照。
     """
     out = []
+    snap_by_store = {st["name"]: st.get("snap") for st in store_prices}
     for name, cat in (SUPER_EXTRA.get("items") or {}).items():
         price, store = pick_cheapest_supermarket(store_prices, name)
         if price is None:
             print(f"  [warn] 商超快照里没有「{name}」报价，跳过")
             continue
-        out.append({"name": name, "price": price, "category": cat, "store": store})
+        out.append({
+            "name": name,
+            "price": price,
+            "category": cat,
+            "store": store,
+            "snap": snap_by_store.get(store),
+        })
     return out
 
 
@@ -379,10 +386,19 @@ def parse_price_table(article_url):
     dz_i = find_col("大宗价")
     avg_i = find_col("均价", "中间价", "批发价")
     hi_i, lo_i = find_col("最高价"), find_col("最低价")
+    unit_i = find_col("单位")
     if name_i is None:
         return []
 
-    per_kg = "公斤" in soup.get_text() or "千克" in soup.get_text()
+    # 仅检测表格自身与紧邻标题/正文容器，避免网页页脚/侧栏新闻里出现「公斤」把整表折半
+    scope_texts = [table.get_text(" ", strip=True)]
+    if table.parent is not None:
+        scope_texts.append(" ".join(h.get_text(" ", strip=True) for h in table.parent.find_all(["h1", "h2", "h3", "caption"])))
+        prev = table.find_previous_sibling(["p", "div", "h1", "h2", "h3", "h4"])
+        if prev is not None:
+            scope_texts.append(prev.get_text(" ", strip=True)[:200])
+    scope_blob = " ".join(scope_texts)
+    table_per_kg = "公斤" in scope_blob or "千克" in scope_blob
 
     def num(s):
         m = re.search(r"\d+(?:\.\d+)?", (s or "").replace(",", ""))
@@ -406,7 +422,12 @@ def parse_price_table(article_url):
                 price = (a + b) / 2
         if not price or price <= 0 or price > 1000:
             continue
-        if per_kg:
+        if unit_i is not None and len(cells) > unit_i and cells[unit_i].strip():
+            row_unit = cells[unit_i]
+            is_kg = ("公斤" in row_unit or "千克" in row_unit)
+        else:
+            is_kg = table_per_kg
+        if is_kg:
             price /= 2
         out.append({"name": name, "price": round(price, 2)})
     return out
@@ -748,26 +769,28 @@ def build_ref_items(result, source):
     丢数据的三种情况，都按「不入库」处理，绝不补值：
         · 整条序列一个真实报价都没有（obs == 0）
         · 现价取不到（末位 None 且前面也全空）
+    支持单品种自带独立的 dates / latest / granularity（用于周报与日报解耦）。
     """
     meta = REF_SOURCES[source]
-    dates = result.get("dates") or []
-    latest = result.get("latest")
+    default_dates = result.get("dates") or []
+    default_latest = result.get("latest")
     out = []
 
     for name, info in (result.get("series") or {}).items():
-        values = norm_history(info.get("values"), len(dates))
+        item_dates = info.get("dates") or default_dates
+        item_latest = info.get("latest") or default_latest
+        item_gran = info.get("granularity") or meta["granularity"]
+        values = norm_history(info.get("values"), len(item_dates))
         obs = sum(1 for v in values if v is not None)
-        if obs == 0 or not dates:
+        if obs == 0 or not item_dates:
             continue
 
-        cur, updated = values[-1], latest
-        if cur is None:
-            # 本周官方还没发（或该点落在停更窗口）→ 用最近一次真实报价，
-            # updated 跟着挪到那天，前端「数据截至」会如实显示旧日期
-            last_i = max(i for i, v in enumerate(values) if v is not None)
-            cur, updated = values[last_i], dates[last_i]
+        # 定位最后一个真实观测点：避免末位为 None 时 prevObs 误取成 currentPrice 本身
+        last_i = max(i for i, v in enumerate(values) if v is not None)
+        cur = values[last_i]
+        updated = item_latest if last_i == len(values) - 1 else item_dates[last_i]
+        prev, age = prev_obs_of(values[:last_i + 1])
 
-        prev, age = prev_obs_of(values)
         out.append({
             "id": 0,                                   # 由 save_items 统一重排
             "name": name,
@@ -779,9 +802,9 @@ def build_ref_items(result, source):
             "currentPrice": round(float(cur), 2),
             "supermarketPrice": None,                  # 批发/全国口径没有商超价
             "storeName": "",
-            "yearPosition": year_position(values, cur),
+            "yearPosition": year_position(values[:last_i + 1], cur),
             "history": values,
-            "historyDates": dates,
+            "historyDates": list(item_dates),
             "historyKind": "real",
             "historyReal": True,
             "prevObs": prev,
@@ -790,7 +813,7 @@ def build_ref_items(result, source):
             "source": source,
             "sourceDetail": meta["detail"],
             "region": meta["region"],
-            "granularity": meta["granularity"],
+            "granularity": item_gran,
             "dataLevel": meta["data_level"],
             "updated": updated,
         })
@@ -840,9 +863,14 @@ def add_reference(items, idx, old_items=None):
             have.update(it["name"] for it in got)
             st = res.get("stats") or {}
             span = st.get("weekly_span") or ("-", "-")
-            print("  -> 入库 %d 种 | 周报 %d 期（表5 解析成功 %d 期，%s~%s）| 日报 %d 期"
+            w_latest = st.get("weekly_latest") or res.get("weekly_latest") or res.get("latest")
+            d_latest = st.get("daily_latest") or res.get("daily_latest")
+            stale_check("全国参考·周报", w_latest, days=10)
+            if d_latest:
+                stale_check("全国参考·日报", d_latest, days=STALE_DAYS)
+            print("  -> 入库 %d 种 | 周报 %d 期（表5 解析成功 %d 期，%s~%s，最新 %s）| 日报 %d 期（最新 %s）"
                   % (len(got), st.get("weekly_issues", 0), st.get("weekly_parsed", 0),
-                     span[0], span[1], st.get("daily_rows", 0)))
+                     span[0], span[1], w_latest or "-", st.get("daily_rows", 0), d_latest or "-"))
         except Exception as e:
             print("  [error] 全国参考失败: %s: %s" % (type(e).__name__, e))
         if not got:
@@ -860,8 +888,9 @@ def add_reference(items, idx, old_items=None):
             items.extend(got)
             have.update(it["name"] for it in got)
             st = res.get("stats") or {}
-            print("  -> 入库 %d 种 | 52 周命中 %d 周"
-                  % (len(got), st.get("weeks_hit", 0)))
+            stale_check("新发地·批发", res.get("latest"), days=STALE_DAYS)
+            print("  -> 入库 %d 种 | 52 周命中 %d 周（最新 %s）"
+                  % (len(got), st.get("weeks_hit", 0), res.get("latest") or "-"))
             unm = st.get("unmapped") or []
             if unm:
                 print("     未映射品种（不计入，仅备查）: %s%s"
@@ -1132,14 +1161,14 @@ def full_fetch():
             cat_index, dates = cat_index_from_items(restored_fgj)
 
         # 商超独有品种（目前只有猪五花肉）：商务局停更后，武汉唯一还能拿到的五花肉零售价。
-        # 全量模式下陈旧只打 WARNING 并保留真实快照日，不丢弃品种；抓不到则从旧基准继承。
+        # 全量模式下陈旧只打 WARNING 并保留真实快照日（优先取中标最低价门店自己的 snap），不丢弃品种。
         extras = fgj_supermarket_extras(store_prices)
         old_super_by_name = {it.get("name"): it for it in old_items if it.get("source") == super_source}
         if extras:
-            stale_check(super_source, super_snapshot, SUPER_SNAPSHOT_STALE_DAYS)
             for ex in extras:
                 old_it = old_super_by_name.get(ex["name"])
-                snap_date = super_snapshot or latest
+                snap_date = ex.get("snap") or super_snapshot or latest
+                stale_check(f"{super_source}·{ex['name']}", snap_date, SUPER_SNAPSHOT_STALE_DAYS)
                 h, hdates, obs_w = _merge_super_extra_history(old_it, snap_date, ex["price"])
                 items.append({
                     "id": idx,
@@ -1164,8 +1193,8 @@ def full_fetch():
                 })
                 used_names.add(ex["name"])
                 idx += 1
-            print(f"  -> 商超快照补充 {len(extras)} 种（数据日 {super_snapshot}）："
-                  + "、".join(f"{e['name']} {e['price']}" for e in extras))
+            print(f"  -> 商超快照补充 {len(extras)} 种："
+                  + "、".join(f"{e['name']} {e['price']}@{e.get('snap') or super_snapshot}" for e in extras))
         else:
             for nm, old_it in old_super_by_name.items():
                 if not nm or nm in used_names:
@@ -1741,9 +1770,10 @@ def refresh_reference(items):
                 fruits = agri_national.parse_fruit_table(row["content"])
                 if not fruits:
                     continue
+                fresh_w, _ = stale_check("全国参考·周报", row["date"], days=10)
                 for fruit, price in fruits.items():
                     it = by_name.get("全国" + fruit)
-                    if it and append_price(it, price, row["date"]):
+                    if it and append_price(it, price, row["date"]) and fresh_w:
                         n += 1
                 print("  周报 %s：%d 种水果" % (row["date"], len(fruits)))
                 break
@@ -1752,6 +1782,7 @@ def refresh_reference(items):
             drows = agri_national.fetch_daily_rows(days=10)
             if drows:
                 last = drows[-1]
+                fresh_d, _ = stale_check("全国参考·日报", last["date"], days=STALE_DAYS)
                 for display, _cat, field in agri_national.DAILY_ITEMS:
                     it = by_name.get(display)
                     if not it:
@@ -1759,7 +1790,7 @@ def refresh_reference(items):
                     bucket = (last["values"] or {}).get(field) or {}
                     v = bucket.get("均价") if field in ("vegetables", "fruits") \
                         else bucket.get(display.replace("全国", ""))
-                    if v and append_price(it, v, last["date"]):
+                    if v and append_price(it, v, last["date"]) and fresh_d:
                         n += 1
                 print("  日报 %s：全国基准已刷新" % last["date"])
         except Exception as e:
@@ -1770,9 +1801,10 @@ def refresh_reference(items):
         try:
             day, snap = xinfadi.day_snapshot(_now_cst().strftime("%Y-%m-%d"))
             if day:
+                fresh_x, _ = stale_check("新发地·批发", day, days=STALE_DAYS)
                 for key, price in snap.items():
                     it = by_name.get(xinfadi.variety_map.display_of(key))
-                    if it and append_price(it, price, day):
+                    if it and append_price(it, price, day) and fresh_x:
                         n += 1
                 print("  %s：%d 个水果品类" % (day, len(snap)))
             else:

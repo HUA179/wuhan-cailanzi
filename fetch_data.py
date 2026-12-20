@@ -290,6 +290,55 @@ def weekly_dates(latest, weeks=WEEKS):
     return ds
 
 
+def fgj_week_sample(target_str, ceiling_str=None, max_back=3):
+    """
+    采样发改委某一周槽位的真实报价，返回 (实际命中日期, rows 或 {} 或 None)。
+
+    背景（2026-12-19 周六事故）：
+        发改委普通周六不发文，只在调休补班周六发文。若最新数据日落在周六，
+        按每 7 天死查单日会撞空全年 43 个普通周六（obsWeeks 从 49 暴跌至 9）。
+
+    规则（严格守住诚实性红线，绝不跨周借数、绝不插值）：
+      1. 先查 target_str 本身：非空直接返回；遇网络层失败 None 立即放弃不放大超时；
+      2. 若该日无数据（{}），只在【同一 ISO 自然周的周一~周五】且不超过 ceiling_str 的
+         日期里，按距 target_str 最近优先（同距较早优先）最多回退 max_back 天；
+      3. 若整周均无数据（如国庆/春节长假），返回 (target_str, {}) 留作诚实 None 断档。
+    """
+    r0 = fgj_daily(target_str)
+    if r0:
+        return target_str, r0
+    if r0 is None:
+        return target_str, None
+
+    t0 = datetime.strptime(target_str, "%Y-%m-%d").date()
+    ceiling_dt = None
+    if ceiling_str:
+        try:
+            ceiling_dt = datetime.strptime(ceiling_str[:10], "%Y-%m-%d").date()
+        except ValueError:
+            ceiling_dt = None
+
+    mon = t0 - timedelta(days=t0.weekday())
+    cands = []
+    for off in range(5):  # 仅限同一自然周周一~周五，永不跨周撞期
+        d = mon + timedelta(days=off)
+        if d == t0:
+            continue
+        if ceiling_dt is not None and d > ceiling_dt:
+            continue
+        cands.append(d)
+    cands.sort(key=lambda d: (abs((d - t0).days), d))
+
+    for cd in cands[:max_back]:
+        cs = cd.strftime("%Y-%m-%d")
+        r = fgj_daily(cs)
+        if r:
+            return cs, r
+        if r is None:
+            return target_str, None
+    return target_str, {}
+
+
 # ---------------------------------------------------------------- 商超快照（补发改委均价表没有的品种）
 
 def fgj_point_snapshot(point_id, date_str=None):
@@ -1102,18 +1151,24 @@ def full_fetch():
         # 全量模式是「重建」，陈旧也照建（建出来就是官方最新值）；
         # 但必须把状态喊出来，别让人以为数据是今天的。
         stale_check(LOCAL_SOURCE_NAME, latest)
-        # 真实 52 周历史：复用探测命中的 latest 当日数据，其余逐周并发拉取
-        dates = weekly_dates(latest)
-        print(f"  回溯 {len(dates)} 周历史（{dates[0]} ~ {dates[-1]}）...")
+        # 真实 52 周历史：复用探测命中的 latest 当日数据；其余槽位遇周末/节假日无数据时
+        # 在同一 ISO 自然周工作日内回退采样（绝不跨周借数、绝不插值），避免周六发文导致全年撞空
+        target_dates = weekly_dates(latest)
+        print(f"  回溯 {len(target_dates)} 周历史（{target_dates[0]} ~ {target_dates[-1]}）...")
         probe_date, probe_rows = _LAST_FGJ_PROBE
-        todo = [d for d in dates if not (d == probe_date and probe_rows)]
+
+        def _fetch_slot(td):
+            if td == probe_date and probe_rows:
+                return td, probe_rows
+            return fgj_week_sample(td, ceiling_str=latest)
+
         with ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
-            results = list(ex.map(fgj_daily, todo))
-        daily_cache = dict(zip(todo, results))
-        if probe_date in dates and probe_rows:
-            daily_cache[probe_date] = probe_rows
-        got = sum(1 for d in dates if daily_cache.get(d))
-        print(f"  历史样本命中 {got}/{len(dates)} 周")
+            slot_results = list(ex.map(_fetch_slot, target_dates))
+        dates = [ad for ad, _ in slot_results]
+        daily_cache = {ad: rows for ad, rows in slot_results}
+        got = sum(1 for _, rows in slot_results if rows)
+        fallback_hits = sum(1 for td, (ad, rows) in zip(target_dates, slot_results) if rows and ad != td)
+        print(f"  历史样本命中 {got}/{len(dates)} 周（其中 {fallback_hits} 周由周末/节假日回退至同周工作日）")
 
         today = daily_cache.get(latest) or {}
 

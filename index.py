@@ -51,6 +51,9 @@ MIN_BY_SOURCE = {
     "新发地·批发": 3,
 }
 MIN_NYNCJ_NON_BLANK = 50
+# 历史丰度下限：52 周里至少 35 周非空才算完整历史（正常为 49~51 周），防止 9 周残缺历史蒙混推送
+MIN_DENSE_WEEKS = 35
+MIN_FGJ_DENSE_ITEMS = 25
 
 # 本次运行的远端拉取状态（防 use_bundled 旧包与降级继承叠加回滚线上）
 _PULL_WAS_REMOTE = False
@@ -232,19 +235,23 @@ def verify(local_path):
     bad_len = sum(1 for i in items
                   if len(i.get("historyDates") or []) != len(i.get("history") or []))
     by_source = {}
-    nyncj_non_blank = 0
+    fgj_dense = 0
+    nyncj_dense = 0
     bad_price = []
     for it in items:
         src = it.get("source") or ""
         by_source[src] = by_source.get(src, 0) + 1
-        if src == "农业农村局·批发" and any(v is not None for v in (it.get("history") or [])):
-            nyncj_non_blank += 1
+        non_null_w = sum(1 for v in (it.get("history") or []) if v is not None)
+        if src == "武汉市发改委" and non_null_w >= MIN_DENSE_WEEKS:
+            fgj_dense += 1
+        if src == "农业农村局·批发" and non_null_w >= MIN_DENSE_WEEKS:
+            nyncj_dense += 1
         cp = it.get("currentPrice")
         if not isinstance(cp, (int, float)) or not math.isfinite(cp) or cp <= 0:
             bad_price.append(it.get("name"))
 
-    print("[check] %d 条 | historyReal %d | 有日期轴 %d | 日期与价格不等长 %d | 农业局非空历史 %d"
-          % (n, real, dated, bad_len, nyncj_non_blank))
+    print("[check] %d 条 | historyReal %d | 有日期轴 %d | 日期与价格不等长 %d | 发改委完整历史 %d | 农业局完整历史 %d"
+          % (n, real, dated, bad_len, fgj_dense, nyncj_dense))
     print("[check] 分源条数: %s" % by_source)
 
     if bad_price:
@@ -258,9 +265,12 @@ def verify(local_path):
         got = by_source.get(src, 0)
         if got < floor:
             raise RuntimeError("来源「%s」仅 %d 条（下限 %d），放弃推送" % (src, got, floor))
-    if nyncj_non_blank < MIN_NYNCJ_NON_BLANK:
-        raise RuntimeError("农业农村局非空历史仅 %d 条（下限 %d），疑似降级清空，放弃推送"
-                           % (nyncj_non_blank, MIN_NYNCJ_NON_BLANK))
+    if fgj_dense < MIN_FGJ_DENSE_ITEMS:
+        raise RuntimeError("发改委完整历史品种（≥%d周）仅 %d 条（下限 %d），疑似周末/节假日采样异常，放弃推送"
+                           % (MIN_DENSE_WEEKS, fgj_dense, MIN_FGJ_DENSE_ITEMS))
+    if nyncj_dense < MIN_NYNCJ_NON_BLANK:
+        raise RuntimeError("农业农村局完整历史（≥%d周）仅 %d 条（下限 %d），疑似降级清空或指数残缺，放弃推送"
+                           % (MIN_DENSE_WEEKS, nyncj_dense, MIN_NYNCJ_NON_BLANK))
     if dated < n:
         raise RuntimeError("%d 条缺 historyDates，放弃推送" % (n - dated))
     if bad_len:

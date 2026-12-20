@@ -740,5 +740,144 @@ class TestBatch3Hardening(unittest.TestCase):
         self.assertNotEqual(ctx2.exception.code, 0)
 
 
+class TestSaturdayGridFix(unittest.TestCase):
+    def test_fgj_week_sample_saturday_falls_back_to_same_week_friday(self):
+        from unittest import mock
+        import fetch_data
+
+        sample = {"丝瓜": {"avg": 5.0, "max": 5.5, "min": 4.5, "unit": "元/500g", "spec": ""}}
+        calls = []
+
+        def fake_daily(d):
+            calls.append(d)
+            if d in ("2026-12-11", "2026-10-10"):
+                return sample
+            if d == "2026-11-07":
+                return None  # 网络故障必须立刻止损
+            return {}
+
+        with mock.patch.object(fetch_data, "fgj_daily", side_effect=fake_daily):
+            # 1) 普通周六 2026-12-12 无数据 → 回退同周周五 2026-12-11
+            calls.clear()
+            ad, rows = fetch_data.fgj_week_sample("2026-12-12", ceiling_str="2026-12-19")
+            self.assertEqual(ad, "2026-12-11")
+            self.assertEqual(rows, sample)
+            self.assertEqual(calls, ["2026-12-12", "2026-12-11"])
+
+            # 2) 调休补班周六 2026-10-10 当天有数据 → 直接命中不回退
+            calls.clear()
+            ad2, rows2 = fetch_data.fgj_week_sample("2026-10-10", ceiling_str="2026-12-19")
+            self.assertEqual(ad2, "2026-10-10")
+            self.assertEqual(rows2, sample)
+            self.assertEqual(calls, ["2026-10-10"])
+
+            # 3) 整周长假无数据（如 2026-02-21）→ 返回空 {}（绝不跨周借数）
+            calls.clear()
+            ad3, rows3 = fetch_data.fgj_week_sample("2026-02-21", ceiling_str="2026-12-19")
+            self.assertEqual(ad3, "2026-02-21")
+            self.assertEqual(rows3, {})
+            self.assertTrue(all("2026-02-16" <= c <= "2026-02-21" for c in calls))
+
+            # 4) 网络失败返回 None → 仅请求 1 次立刻返回 None
+            calls.clear()
+            ad4, rows4 = fetch_data.fgj_week_sample("2026-11-07", ceiling_str="2026-12-19")
+            self.assertEqual(ad4, "2026-11-07")
+            self.assertIsNone(rows4)
+            self.assertEqual(calls, ["2026-11-07"])
+
+    def test_fgj_week_sample_holiday_monday_falls_forward_within_same_week(self):
+        from unittest import mock
+        import fetch_data
+
+        sample = {"冬瓜": {"avg": 2.0, "max": 2.2, "min": 1.8, "unit": "元/500g", "spec": ""}}
+        calls = []
+
+        def fake_daily(d):
+            calls.append(d)
+            # 2026-12-07 周一休假无数据，同周周二 12-08 与上周五 12-04 都有数据
+            if d in ("2026-12-04", "2026-12-08"):
+                return sample
+            return {}
+
+        with mock.patch.object(fetch_data, "fgj_daily", side_effect=fake_daily):
+            ad, rows = fetch_data.fgj_week_sample("2026-12-07", ceiling_str="2026-12-19")
+        self.assertEqual(ad, "2026-12-08")
+        self.assertEqual(rows, sample)
+        self.assertNotIn("2026-12-04", calls)
+
+    def test_full_fetch_on_saturday_recovers_full_52w_curves(self):
+        import json
+        import tempfile
+        from datetime import datetime
+        from unittest import mock
+        import fetch_data
+
+        probe_date = "2026-12-19"  # 周六
+        probe_rows = {"丝瓜": {"avg": 7.17, "max": 7.5, "min": 6.8, "unit": "元/500g", "spec": ""}}
+
+        def fake_daily(d):
+            dt = datetime.strptime(d, "%Y-%m-%d").date()
+            if d == probe_date:
+                return probe_rows
+            if dt.weekday() < 5:  # 仅普通工作日有数据
+                return {"丝瓜": {"avg": 5.0, "max": 5.5, "min": 4.5, "unit": "元/500g", "spec": ""}}
+            return {}
+
+        def fake_latest():
+            fetch_data._LAST_FGJ_PROBE = (probe_date, probe_rows)
+            return probe_date
+
+        with tempfile.TemporaryDirectory() as td:
+            out_file = os.path.join(td, "data.json")
+            with mock.patch.object(fetch_data, "DATA_FILE", out_file), \
+                 mock.patch.object(fetch_data, "fgj_latest_date", side_effect=fake_latest), \
+                 mock.patch.object(fetch_data, "fgj_daily", side_effect=fake_daily), \
+                 mock.patch.object(fetch_data, "fgj_supermarkets", return_value=[]), \
+                 mock.patch.object(fetch_data, "latest_article_urls", side_effect=lambda col, take, base=None: ["https://nyncj.wuhan.gov.cn/t20261219_1.shtml"] if "scpfjg" in col else []), \
+                 mock.patch.object(fetch_data, "parse_price_table", return_value=[{"name": "小白菜", "price": 2.5}]), \
+                 mock.patch.object(fetch_data, "sw_fetch", return_value={"ok": False, "date": None, "rows": {}, "reason": "图", "url": "", "title": ""}), \
+                 mock.patch.object(fetch_data, "add_reference", side_effect=lambda items, idx, old_items=None: (items, idx)):
+                fetch_data.full_fetch()
+            with open(out_file, encoding="utf-8") as f:
+                by_name = {x["name"]: x for x in json.load(f)}
+
+        self.assertEqual(by_name["丝瓜"]["obsWeeks"], 52)
+        self.assertEqual(by_name["丝瓜"]["prevObsAge"], 1)
+        self.assertEqual(by_name["丝瓜"]["historyDates"][-2], "2026-12-11")
+        self.assertEqual(by_name["丝瓜"]["historyDates"][-1], "2026-12-19")
+        self.assertEqual(by_name["小白菜"]["obsWeeks"], 52)
+        self.assertEqual(by_name["小白菜"]["historyKind"], "index")
+
+    def test_index_verify_rejects_sparse_9week_history(self):
+        import json
+        import tempfile
+        import index as scf_index
+
+        dates = ["2026-12-19"] * 52
+        sparse_h = [None] * 43 + [5.0] * 9
+
+        def mk(src, n, h, real=False):
+            return [{
+                "name": f"{src}-{i}",
+                "source": src,
+                "currentPrice": 5.0,
+                "history": list(h),
+                "historyDates": dates,
+                "historyReal": real,
+                "updated": "2026-12-19",
+            } for i in range(n)]
+
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, "sparse.json")
+            data = (mk("武汉市发改委", 40, sparse_h, real=True)
+                    + mk("农业农村局·批发", 112, sparse_h)
+                    + mk("全国参考", 17, [5.0] * 52, real=True)
+                    + mk("新发地·批发", 4, [5.0] * 52, real=True))
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+            with self.assertRaises(RuntimeError):
+                scf_index.verify(p)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
